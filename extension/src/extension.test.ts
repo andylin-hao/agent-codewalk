@@ -82,6 +82,7 @@ function emptyState(overrides: Partial<ViewState> = {}): ViewState {
     branchInfo: EMPTY_BRANCH_INFO,
     preferredAgent: "auto",
     reasoningEffort: "default",
+    languagePreference: "auto",
     availableAgents: [],
     generation: { running: false },
     ask: { running: false },
@@ -129,6 +130,9 @@ describe("activate", () => {
 
     mockState.configuration.set("agentCodeWalk.reasoningEffort", "high");
     fireConfigurationChange("agentCodeWalk.reasoningEffort");
+
+    mockState.configuration.set("agentCodeWalk.language", "zh-CN");
+    fireConfigurationChange("agentCodeWalk.language");
   });
 
   it("ignores a change to an unrelated setting", async () => {

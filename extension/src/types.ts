@@ -9,6 +9,9 @@ export type PreferredAgent = "auto" | LocalCliAgent;
 /** Reasoning effort level passed to local CLIs that support it. */
 export type ReasoningEffort = "default" | "low" | "medium" | "high" | "xhigh" | "max";
 
+/** Display and generation language preference (`auto` follows the editor language). */
+export type LanguagePreference = "auto" | "zh-CN" | "en";
+
 /** One detected local CLI agent offered in the sidebar selector. */
 export interface LocalAgentOption {
   readonly id: LocalCliAgent;
@@ -285,6 +288,10 @@ export interface StepSummary {
   readonly hasChildren: boolean;
   /** True when its children are showing. Always false when it has none. */
   readonly expanded: boolean;
+  /** Number of direct child steps beneath this step, when computed. */
+  readonly childCount?: number;
+  /** Compact one-line summary snippet for visual chapter cards. */
+  readonly excerpt?: string;
   readonly messageCount: number;
   readonly reviewState: StepReviewState;
 }
@@ -367,6 +374,7 @@ export interface ViewState {
   readonly branchInfo: BranchInfo;
   readonly preferredAgent: PreferredAgent;
   readonly reasoningEffort: ReasoningEffort;
+  readonly languagePreference: LanguagePreference;
   readonly availableAgents: readonly LocalAgentOption[];
   readonly generation: GenerationStatus;
   readonly ask: AskStatus;

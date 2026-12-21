@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { format, messagesFor } from "./i18n.js";
+import { format, messagesFor, parseLanguagePreference, resolveLanguage } from "./i18n.js";
 import type { ChangeKind } from "./types.js";
 
 describe("messagesFor", () => {
@@ -66,6 +66,22 @@ describe("format", () => {
 
   it("returns a template without placeholders unchanged", () => {
     expect(format("Next")).toBe("Next");
+  });
+});
+
+describe("language preference resolution", () => {
+  it("parses supported preferences and falls back to auto", () => {
+    expect(parseLanguagePreference("zh-CN")).toBe("zh-CN");
+    expect(parseLanguagePreference("en")).toBe("en");
+    expect(parseLanguagePreference("auto")).toBe("auto");
+    expect(parseLanguagePreference("fr")).toBe("auto");
+    expect(parseLanguagePreference(undefined)).toBe("auto");
+  });
+
+  it("resolves auto to editor locale and overrides with explicit choice", () => {
+    expect(resolveLanguage("auto", "zh-cn")).toBe("zh-cn");
+    expect(resolveLanguage("zh-CN", "en")).toBe("zh-CN");
+    expect(resolveLanguage("en", "zh-cn")).toBe("en");
   });
 });
 

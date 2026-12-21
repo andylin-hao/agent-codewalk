@@ -2,7 +2,7 @@
   "name": "agent-codewalk",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "publisher": "agent-codewalk",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -451,6 +451,21 @@
           "default": 0,
           "minimum": 0,
           "description": "%configuration.timeoutSeconds.description%"
+        },
+        "agentCodeWalk.language": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "zh-CN",
+            "en"
+          ],
+          "default": "auto",
+          "enumDescriptions": [
+            "%configuration.language.auto%",
+            "%configuration.language.zhCn%",
+            "%configuration.language.en%"
+          ],
+          "description": "%configuration.language.description%"
         },
         "agentCodeWalk.branchWalkthroughStyle": {
           "type": "string",

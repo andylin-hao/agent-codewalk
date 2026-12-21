@@ -11,6 +11,7 @@ import { mockState, resetVscodeMock } from "./test/vscode-mock.js";
 
 describe("parseMessage", () => {
   it.each([
+    ["ready"],
     ["next"],
     ["previous"],
     ["refresh"],
@@ -73,6 +74,13 @@ describe("parseMessage", () => {
     });
   });
 
+  it.each([["auto"], ["zh-CN"], ["en"]])("accepts language preference %s", (language) => {
+    expect(parseMessage({ type: "setLanguage", language })).toEqual({
+      type: "setLanguage",
+      language,
+    });
+  });
+
   it.each([["file"], ["graph"]])("accepts the %s view", (mode) => {
     expect(parseMessage({ type: "setMode", mode })).toEqual({ type: "setMode", mode });
   });
@@ -116,6 +124,7 @@ describe("parseMessage", () => {
     ["a toggle without an identifier", { type: "toggleStep" }],
     ["an unsupported preferred agent", { type: "setPreferredAgent", agent: "gemini" }],
     ["an unsupported reasoning effort", { type: "setReasoningEffort", effort: "turbo" }],
+    ["an unsupported language preference", { type: "setLanguage", language: "fr" }],
   ])("rejects %s", (_name, value) => {
     expect(() => parseMessage(value)).toThrow(/Unsupported Agent CodeWalk webview message/u);
   });
@@ -205,6 +214,7 @@ function createPlayerStub(): {
     setMode: (mode: string) => record(`setMode:${mode}`),
     setPreferredAgent: (agent: string) => record(`setPreferredAgent:${agent}`),
     setReasoningEffort: (effort: string) => record(`setReasoningEffort:${effort}`),
+    setLanguagePreference: (language: string) => record(`setLanguage:${language}`),
     showDiff: () => record("showDiff"),
     showOverview: () => record("showOverview"),
     startReading: () => record("startReading"),
@@ -297,6 +307,7 @@ describe("WalkthroughViewProvider", () => {
     [{ type: "setMode", mode: "graph" }, ["setMode:graph"]],
     [{ type: "setPreferredAgent", agent: "antigravity" }, ["setPreferredAgent:antigravity"]],
     [{ type: "setReasoningEffort", effort: "xhigh" }, ["setReasoningEffort:xhigh"]],
+    [{ type: "setLanguage", language: "zh-CN" }, ["setLanguage:zh-CN"]],
     [{ type: "openFile", path: "src/a.ts", startLine: 5 }, ["openFile:src/a.ts:5"]],
     [{ type: "ask", targetId: "s1", question: "Why?" }, ["ask:s1:Why?"]],
     [{ type: "togglePin", targetId: "s1", messageId: "m1" }, ["pin:s1:m1"]],
@@ -332,6 +343,25 @@ describe("WalkthroughViewProvider", () => {
     provider.dispose();
   });
 
+  it("re-renders webview HTML immediately when language preference changes and handles ready", async () => {
+    const { player, emitter } = createPlayerStub();
+    const provider = new WalkthroughViewProvider(vscode.Uri.file("/extension"), player);
+    const fake = createFakeView();
+    provider.resolveWebviewView(fake.view);
+    expect(fake.html).toContain("Explain current branch");
+
+    emitter.fire({ stepCount: 0, mode: "graph", languagePreference: "zh-CN" } as ViewState);
+    expect(fake.html).toContain("讲解当前分支");
+    expect(fake.html).toContain("架构与流转图");
+
+    const beforeReady = fake.posted.length;
+    fake.received[0]?.({ type: "ready" });
+    await vi.waitFor(() => {
+      expect(fake.posted.length).toBeGreaterThan(beforeReady);
+    });
+    provider.dispose();
+  });
+
   it("stops listening for state once disposed", () => {
     const { player } = createPlayerStub();
     const provider = new WalkthroughViewProvider(vscode.Uri.file("/extension"), player);
@@ -356,6 +386,7 @@ describe("html", () => {
     const page = html();
     for (const id of [
       "branch-bar",
+      "language-select",
       "agent-select",
       "effort-select",
       "explain-branch",
@@ -368,8 +399,13 @@ describe("html", () => {
       "content",
       "title",
       "overview-panel",
+      "overview-stats",
+      "design-card",
+      "overview-design-points",
+      "design-more",
       "step-panel",
       "diagram-canvas",
+      "diagram-hint",
       "overview-qa",
       "step-qa",
       "breadcrumbs",

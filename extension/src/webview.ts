@@ -2,13 +2,20 @@ import { randomBytes } from "node:crypto";
 
 import * as vscode from "vscode";
 
-import { type Messages, messagesFor } from "./i18n.js";
+import { type Messages, messagesFor, parseLanguagePreference, resolveLanguage } from "./i18n.js";
 import { VERSION } from "./installer.js";
-import type { WalkthroughPlayer } from "./player.js";
+import { effectiveLanguage, type WalkthroughPlayer } from "./player.js";
 import { OVERVIEW_TARGET_ID } from "./threads.js";
-import type { ExplanationMode, PreferredAgent, ReasoningEffort, ViewState } from "./types.js";
+import type {
+  ExplanationMode,
+  LanguagePreference,
+  PreferredAgent,
+  ReasoningEffort,
+  ViewState,
+} from "./types.js";
 
 type ViewMessage =
+  | { readonly type: "ready" }
   | { readonly type: "next" }
   | { readonly type: "previous" }
   | { readonly type: "refresh" }
@@ -30,6 +37,7 @@ type ViewMessage =
   | { readonly type: "setMode"; readonly mode: ExplanationMode }
   | { readonly type: "setPreferredAgent"; readonly agent: PreferredAgent }
   | { readonly type: "setReasoningEffort"; readonly effort: ReasoningEffort }
+  | { readonly type: "setLanguage"; readonly language: LanguagePreference }
   | {
       readonly type: "openFile";
       readonly path: string;
@@ -50,6 +58,7 @@ type ViewMessage =
 export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly views = new Set<vscode.WebviewView>();
   private readonly stateSubscription: vscode.Disposable;
+  private renderedLanguage = effectiveLanguage();
 
   public constructor(
     private readonly extensionUri: vscode.Uri,
@@ -67,7 +76,8 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
       enableScripts: true,
       localResourceRoots: [this.extensionUri],
     };
-    view.webview.html = html(messagesFor(vscode.env.language));
+    this.renderedLanguage = effectiveLanguage();
+    view.webview.html = html(messagesFor(this.renderedLanguage));
     view.webview.onDidReceiveMessage((message: unknown) => void this.handleMessage(message));
     void view.webview.postMessage({ type: "state", state: this.player.getState() });
   }
@@ -78,7 +88,16 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
   }
 
   private update(state: ViewState): void {
+    const preference = parseLanguagePreference(state.languagePreference);
+    const nextLanguage = resolveLanguage(preference, vscode.env.language);
+    const languageChanged = nextLanguage !== this.renderedLanguage;
+    if (languageChanged) {
+      this.renderedLanguage = nextLanguage;
+    }
     for (const view of this.views) {
+      if (languageChanged) {
+        view.webview.html = html(messagesFor(nextLanguage));
+      }
       void view.webview.postMessage({ type: "state", state });
     }
   }
@@ -86,6 +105,9 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
   private async handleMessage(value: unknown): Promise<void> {
     const message = parseMessage(value);
     switch (message.type) {
+      case "ready":
+        this.update(this.player.getState());
+        break;
       case "next":
         await this.player.next();
         break;
@@ -117,6 +139,9 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
         break;
       case "setReasoningEffort":
         await this.player.setReasoningEffort(message.effort);
+        break;
+      case "setLanguage":
+        await this.player.setLanguagePreference(message.language);
         break;
       case "showDiff":
         await this.player.showDiff();
@@ -173,6 +198,7 @@ export function parseMessage(value: unknown): ViewMessage {
   }
   const type = value.type;
   if (
+    type === "ready" ||
     type === "next" ||
     type === "previous" ||
     type === "refresh" ||
@@ -207,6 +233,9 @@ export function parseMessage(value: unknown): ViewMessage {
   }
   if (type === "setReasoningEffort" && "effort" in value && isReasoningEffort(value.effort)) {
     return { type, effort: value.effort };
+  }
+  if (type === "setLanguage" && "language" in value && isLanguagePreference(value.language)) {
+    return { type, language: value.language };
   }
   if (type === "openFile" && hasText(value, "path") && hasPositiveInteger(value, "startLine")) {
     const endLine = hasPositiveInteger(value, "endLine") ? value.endLine : undefined;
@@ -252,6 +281,10 @@ function isReasoningEffort(value: unknown): value is ReasoningEffort {
     value === "xhigh" ||
     value === "max"
   );
+}
+
+function isLanguagePreference(value: unknown): value is LanguagePreference {
+  return value === "auto" || value === "zh-CN" || value === "en";
 }
 
 function hasText<Key extends string>(
@@ -311,7 +344,10 @@ export function html(messages: Messages = messagesFor("en")): string {
   <section id="branch-bar" class="branch-bar" aria-label="${escapeHtml(messages.explainBranch)}">
     <div class="branch-meta">
       <span id="branch-pill" class="branch-pill muted"></span>
-      <span id="branch-dirty" class="dirty-pill" hidden></span>
+      <span class="branch-meta-right">
+        <span id="branch-dirty" class="dirty-pill" hidden></span>
+        <select id="language-select" class="lang-select" aria-label="${escapeHtml(messages.languageLabel)}" title="${escapeHtml(messages.languageLabel)}"></select>
+      </span>
     </div>
     <div class="cli-controls">
       <div class="cli-field">
@@ -366,35 +402,43 @@ export function html(messages: Messages = messagesFor("en")): string {
     </header>
 
     <section id="overview-panel" class="overview-panel" hidden>
-      <article class="card overview-card">
-        <div id="problem-block" hidden>
-          <h3 class="mini-heading">${escapeHtml(messages.problemHeading)}</h3>
-          <div id="overview-problem" class="rich-text"></div>
-        </div>
-        <h3 class="mini-heading">${escapeHtml(messages.designHeading)}</h3>
-        <div id="overview-design" class="rich-text"></div>
-        <div id="takeaways-block" hidden>
-          <h3 class="mini-heading">${escapeHtml(messages.takeawaysHeading)}</h3>
-          <ul id="overview-takeaways" class="takeaways"></ul>
-        </div>
-        <div class="card-actions">
-          <button id="start-reading" class="primary" type="button">${escapeHtml(messages.startReading)}</button>
-        </div>
-      </article>
+      <div id="overview-stats" class="overview-stats" hidden></div>
+
+      <div id="problem-block" class="goal-banner" hidden>
+        <span class="goal-tag">${escapeHtml(messages.problemHeading)}</span>
+        <div id="overview-problem" class="rich-text goal-text"></div>
+      </div>
 
       <section id="diagram-section" class="card diagram-card" hidden>
         <h3 class="mini-heading">${escapeHtml(messages.diagramHeading)}</h3>
-        <p class="hint muted">${escapeHtml(messages.diagramHint)}</p>
+        <p id="diagram-hint" class="hint muted">${escapeHtml(messages.diagramHint)}</p>
         <div id="diagram-canvas" class="diagram-canvas">
           <svg id="diagram-edges" class="diagram-edges" aria-hidden="true"></svg>
           <div id="diagram-layers" class="diagram-layers"></div>
+        </div>
+        <div class="card-actions">
+          <button id="start-reading" class="primary full-btn" type="button">${escapeHtml(messages.startReading)}</button>
         </div>
       </section>
 
       <section id="chapters-preview-section" class="card" hidden>
         <h3 class="mini-heading">${escapeHtml(messages.chaptersHeading)}</h3>
-        <div id="chapters-preview" class="chapter-list"></div>
+        <div id="chapters-preview" class="chapter-roadmap"></div>
       </section>
+
+      <section id="takeaways-block" class="card" hidden>
+        <h3 class="mini-heading">${escapeHtml(messages.takeawaysHeading)}</h3>
+        <div id="overview-takeaways" class="takeaway-grid"></div>
+      </section>
+
+      <article id="design-card" class="card design-card" hidden>
+        <h3 class="mini-heading">${escapeHtml(messages.designHeading)}</h3>
+        <div id="overview-design-points" class="design-points"></div>
+        <details id="design-more" class="design-more" hidden>
+          <summary>${escapeHtml(messages.designShowMore)}</summary>
+          <div id="overview-design" class="rich-text"></div>
+        </details>
+      </article>
 
       <details id="commits-section" class="fold-block" hidden>
         <summary id="commits-summary">${escapeHtml(messages.commitsHeading)}</summary>
@@ -534,8 +578,10 @@ function styles(): string {
       background: var(--vscode-editorWidget-background, transparent);
     }
     .branch-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; font-size: .82em; }
+    .branch-meta-right { display: flex; align-items: center; gap: 5px; flex: none; }
     .branch-pill { font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
     .dirty-pill { font-size: .85em; padding: 1px 6px; border-radius: 8px; color: var(--vscode-editorWarning-foreground); border: 1px solid currentColor; white-space: nowrap; }
+    .lang-select { width: auto; font-size: .92em; padding: 1px 5px; border-radius: 4px; }
     .cli-controls { display: grid; grid-template-columns: 1.35fr 1fr; gap: 6px; margin-bottom: 6px; font-size: .82em; }
     .cli-field { display: flex; align-items: center; gap: 4px; min-width: 0; }
     .agent-label { color: var(--vscode-descriptionForeground); white-space: nowrap; }
@@ -588,29 +634,160 @@ function styles(): string {
       background: var(--vscode-editorWidget-background, transparent);
       margin-bottom: 10px;
     }
-    .mini-heading { text-transform: uppercase; letter-spacing: .04em; font-size: .72em; color: var(--vscode-descriptionForeground); margin: 0 0 5px; }
-    .overview-card .mini-heading:not(:first-child) { margin-top: 10px; }
-    .takeaways { margin: 0; padding-left: 16px; }
-    .takeaways li { margin-bottom: 4px; }
+    .full-btn { width: 100%; }
+    .mini-heading { text-transform: uppercase; letter-spacing: .04em; font-size: .72em; color: var(--vscode-descriptionForeground); margin: 0 0 6px; }
 
-    .diagram-canvas { position: relative; padding: 6px 2px; }
-    .diagram-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-    .diagram-edges path { fill: none; stroke: var(--vscode-textLink-foreground); stroke-width: 1.4; opacity: .75; }
-    .diagram-layers { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 18px; }
-    .diagram-layer { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-    .diagram-node {
-      flex: 1 1 110px;
-      max-width: 220px;
-      text-align: left;
-      padding: 6px 9px;
-      border-radius: 6px;
+    .overview-stats {
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 8px 10px; margin-bottom: 10px; border-radius: 6px;
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      background: var(--vscode-editorWidget-background, transparent);
+    }
+    .stat-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .stat-chip {
+      font-size: .76em; font-family: var(--vscode-editor-font-family);
+      padding: 2px 7px; border-radius: 10px;
       border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
       background: var(--vscode-sideBar-background, var(--vscode-editor-background));
     }
+    .stat-chip.add { color: var(--vscode-gitDecoration-addedResourceForeground); border-color: currentColor; }
+    .stat-chip.del { color: var(--vscode-gitDecoration-deletedResourceForeground); border-color: currentColor; }
+    .diff-meter {
+      display: flex; height: 5px; border-radius: 3px; overflow: hidden;
+      background: var(--vscode-editorWidget-border, rgba(128, 128, 128, .25));
+    }
+    .diff-meter-add { background: var(--vscode-gitDecoration-addedResourceForeground, #2ea043); }
+    .diff-meter-del { background: var(--vscode-gitDecoration-deletedResourceForeground, #f85149); }
+
+    .goal-banner {
+      display: flex; align-items: flex-start; gap: 8px;
+      padding: 8px 10px; margin-bottom: 10px; border-radius: 6px;
+      border-left: 3px solid var(--vscode-textLink-foreground);
+      background: var(--vscode-editorWidget-background, rgba(128, 128, 128, .08));
+    }
+    .goal-tag {
+      flex: none; font-size: .7em; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+      padding: 1px 6px; border-radius: 8px; margin-top: 2px;
+      color: var(--vscode-textLink-foreground); border: 1px solid currentColor;
+    }
+    .goal-text { flex: 1; font-size: .9em; }
+
+    .diagram-canvas {
+      position: relative;
+      padding: 12px 8px;
+      border-radius: 6px;
+      border: 1px dashed var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      background-image: radial-gradient(var(--vscode-editorWidget-border, rgba(128, 128, 128, .28)) 1px, transparent 1px);
+      background-size: 14px 14px;
+    }
+    .diagram-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+    .diagram-edges path {
+      fill: none;
+      stroke: var(--vscode-textLink-foreground);
+      stroke-width: 1.5;
+      opacity: .72;
+      transition: opacity .15s, stroke-width .15s;
+    }
+    .diagram-edges path.highlight { opacity: 1; stroke-width: 2.2; }
+    .diagram-edges path.dimmed { opacity: .22; }
+    .diagram-edges .edge-pill {
+      fill: var(--vscode-sideBar-background, var(--vscode-editor-background));
+      stroke: var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      stroke-width: 1;
+    }
+    .diagram-edges .edge-label {
+      fill: var(--vscode-descriptionForeground);
+      font-size: 10px;
+      font-family: var(--vscode-font-family);
+      text-anchor: middle;
+      dominant-baseline: central;
+    }
+    .diagram-layers { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 28px; }
+    .diagram-layers.labeled { gap: 36px; }
+    .diagram-layer { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+    .diagram-node {
+      position: relative;
+      flex: 1 1 116px;
+      max-width: 230px;
+      text-align: left;
+      padding: 7px 10px 7px 11px;
+      border-radius: 6px;
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      border-left-width: 3px;
+      background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+      box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
+      transition: transform .12s ease-out, border-color .12s;
+    }
     .diagram-node.linked { border-color: var(--vscode-textLink-foreground); }
+    .diagram-node.linked:hover { transform: translateY(-1px); background: var(--vscode-list-hoverBackground); }
+    .diagram-node.accent-0 { border-left-color: var(--vscode-charts-blue, var(--vscode-textLink-foreground)); }
+    .diagram-node.accent-1 { border-left-color: var(--vscode-charts-purple, var(--vscode-symbolIcon-functionForeground, #b180d7)); }
+    .diagram-node.accent-2 { border-left-color: var(--vscode-charts-green, var(--vscode-gitDecoration-addedResourceForeground, #3fb950)); }
+    .diagram-node.accent-3 { border-left-color: var(--vscode-charts-orange, var(--vscode-editorWarning-foreground, #d29922)); }
     .diagram-node.active { outline: 2px solid var(--vscode-focusBorder); }
-    .diagram-node-label { display: block; font-weight: 600; font-size: .86em; }
-    .diagram-node-detail { display: block; font-size: .76em; color: var(--vscode-descriptionForeground); margin-top: 2px; }
+    .diagram-node-top { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+    .diagram-node-label { display: block; font-weight: 600; font-size: .85em; line-height: 1.3; }
+    .diagram-node-jump { flex: none; font-size: .78em; color: var(--vscode-textLink-foreground); opacity: .85; }
+    .diagram-node-detail { display: block; font-size: .74em; color: var(--vscode-descriptionForeground); margin-top: 3px; line-height: 1.35; }
+    .diagram-node-role {
+      display: inline-block; font-size: .66em; text-transform: uppercase; letter-spacing: .04em;
+      padding: 0 5px; border-radius: 8px; margin-bottom: 3px;
+      color: var(--vscode-descriptionForeground);
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+    }
+
+    .chapter-roadmap { position: relative; display: flex; flex-direction: column; gap: 8px; padding-left: 10px; margin-top: 6px; }
+    .chapter-roadmap::before {
+      content: ""; position: absolute; left: 19px; top: 14px; bottom: 14px; width: 2px;
+      background: var(--vscode-editorWidget-border, var(--vscode-panel-border));
+    }
+    .chapter-card {
+      position: relative; display: flex; align-items: flex-start; gap: 9px;
+      width: 100%; text-align: left; padding: 7px 9px; border-radius: 6px;
+      background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+    }
+    .chapter-card:hover { border-color: var(--vscode-textLink-foreground); background: var(--vscode-list-hoverBackground); }
+    .chapter-num {
+      position: relative; z-index: 1; flex: none;
+      width: 20px; height: 20px; border-radius: 50%;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: .74em; font-weight: 600; font-variant-numeric: tabular-nums;
+      color: var(--vscode-button-foreground); background: var(--vscode-button-background);
+      margin-top: 1px;
+    }
+    .chapter-body { flex: 1; min-width: 0; }
+    .chapter-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+    .chapter-title { font-weight: 600; font-size: .88em; }
+    .chapter-excerpt {
+      font-size: .78em; color: var(--vscode-descriptionForeground); margin-top: 2px;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .chapter-btn-meta { flex: none; font-size: .74em; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); }
+
+    .takeaway-grid { display: flex; flex-direction: column; gap: 5px; }
+    .takeaway-item {
+      display: flex; align-items: flex-start; gap: 7px; font-size: .86em;
+      padding: 6px 8px; border-radius: 5px;
+      background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+    }
+    .takeaway-dot { flex: none; color: var(--vscode-textLink-foreground); font-size: .8em; margin-top: 2px; }
+
+    .design-points { display: flex; flex-direction: column; gap: 6px; }
+    .design-point {
+      display: flex; align-items: flex-start; gap: 7px; font-size: .86em;
+      padding: 6px 8px; border-radius: 5px;
+      border-left: 2px solid var(--vscode-editorInfo-foreground, var(--vscode-textLink-foreground));
+      background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+    }
+    .design-point-num {
+      flex: none; font-size: .74em; font-weight: 600; font-variant-numeric: tabular-nums;
+      color: var(--vscode-descriptionForeground); margin-top: 1px;
+    }
+    .design-more { margin-top: 8px; font-size: .84em; }
+    .design-more > summary { cursor: pointer; color: var(--vscode-textLink-foreground); }
+    .design-more > .rich-text { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
 
     .chapter-list, .chapter-children { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
     .chapter-btn {
@@ -619,7 +796,6 @@ function styles(): string {
       background: none; border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
     }
     .chapter-btn:hover { background: var(--vscode-list-hoverBackground); }
-    .chapter-btn-meta { font-size: .76em; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); }
 
     .breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px; font-size: .76em; color: var(--vscode-descriptionForeground); }
     .crumb-btn { border: 0; background: none; padding: 0; color: var(--vscode-textLink-foreground); font-size: inherit; }
@@ -807,6 +983,7 @@ function script(): string {
     let draftByTarget = {};
     let jumpedToCitation = false;
     let elapsedTimer = null;
+    let activeDiagram = null;
 
     const send = (type, extra) => vscodeApi.postMessage(Object.assign({ type: type }, extra || {}));
     byId('explain-branch').addEventListener('click', () => send('explainBranch'));
@@ -817,6 +994,9 @@ function script(): string {
     });
     byId('effort-select').addEventListener('change', (event) => {
       send('setReasoningEffort', { effort: event.target.value });
+    });
+    byId('language-select').addEventListener('change', (event) => {
+      send('setLanguage', { language: event.target.value });
     });
     byId('tab-overview').addEventListener('click', () => send('showOverview'));
     byId('tab-step').addEventListener('click', () => send('startReading'));
@@ -1030,6 +1210,7 @@ function script(): string {
       byId('choose-base').disabled = Boolean(gen.running) || !info.isGitRepo;
       renderAgentSelector(Boolean(gen.running));
       renderEffortSelector(Boolean(gen.running));
+      renderLanguageSelector();
       byId('generation-box').hidden = !gen.running;
       if (gen.running) {
         text('generation-stage', gen.stage || MESSAGES.generatingTitle);
@@ -1140,64 +1321,245 @@ function script(): string {
       select.disabled = disabled;
     }
 
+    function renderLanguageSelector() {
+      const select = byId('language-select');
+      const current = state.languagePreference || 'auto';
+      const langs = ['auto', 'zh-CN', 'en'];
+      select.replaceChildren.apply(select, langs.map((code) => {
+        const opt = document.createElement('option');
+        opt.value = code;
+        opt.textContent = (MESSAGES.languages && MESSAGES.languages[code]) || code;
+        return opt;
+      }));
+      select.value = current;
+    }
+
     function renderOverviewPanel() {
       const overview = state.overview;
+      renderOverviewStats();
+
       byId('problem-block').hidden = !(overview && overview.problem);
       if (overview && overview.problem) {
         renderRichText(byId('overview-problem'), overview.problem);
       }
-      renderRichText(byId('overview-design'), (overview && overview.design) || state.summary || '');
+
+      renderDiagram(overview && overview.diagram);
+      renderChaptersPreview();
 
       const takeaways = (overview && overview.takeaways) || [];
       byId('takeaways-block').hidden = takeaways.length === 0;
       const takeawayList = byId('overview-takeaways');
       takeawayList.replaceChildren.apply(takeawayList, takeaways.map((entry) => {
-        const li = document.createElement('li');
-        appendInlineRich(li, entry);
-        return li;
+        const item = document.createElement('div');
+        item.className = 'takeaway-item';
+        const dot = document.createElement('span');
+        dot.className = 'takeaway-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        dot.textContent = '\u25c6';
+        const textEl = document.createElement('span');
+        appendInlineRich(textEl, entry);
+        item.appendChild(dot);
+        item.appendChild(textEl);
+        return item;
       }));
 
-      renderDiagram(overview && overview.diagram);
-      renderChaptersPreview();
+      renderDesignSummary((overview && overview.design) || state.summary || '');
       renderCommits();
       renderRemainingFiles();
       renderQaBox(byId('overview-qa'), OVERVIEW_TARGET_ID, MESSAGES.overviewAskSuggestions);
     }
 
-    function renderDiagram(diagram) {
+    function renderOverviewStats() {
+      const container = byId('overview-stats');
+      const steps = state.steps || [];
+      const roots = steps.filter((s) => s.depth === 0);
+      const codeBlocks = steps.filter((s) => !s.conceptual);
+      const chips = [];
+      const scope = state.branchScope;
+      if (scope) {
+        chips.push({ text: format(MESSAGES.statsFiles, scope.changedFileCount) });
+        if (scope.commits && scope.commits.length > 0) {
+          chips.push({ text: format(MESSAGES.statsCommits, scope.commits.length) });
+        }
+        chips.push({ text: '+' + scope.additions, cls: 'add' });
+        chips.push({ text: '-' + scope.deletions, cls: 'del' });
+      }
+      if (roots.length > 0) {
+        chips.push({ text: format(MESSAGES.statsChapters, roots.length) });
+      }
+      if (codeBlocks.length > 0) {
+        chips.push({ text: format(MESSAGES.statsBlocks, codeBlocks.length) });
+      }
+      container.hidden = chips.length === 0;
+      if (chips.length === 0) return;
+      const parts = [];
+      const row = document.createElement('div');
+      row.className = 'stat-chips';
+      chips.forEach((chip) => {
+        const span = document.createElement('span');
+        span.className = 'stat-chip' + (chip.cls ? (' ' + chip.cls) : '');
+        span.textContent = chip.text;
+        row.appendChild(span);
+      });
+      parts.push(row);
+      if (scope && (scope.additions + scope.deletions) > 0) {
+        const total = scope.additions + scope.deletions;
+        const addPct = Math.round((scope.additions / total) * 100);
+        const meter = document.createElement('div');
+        meter.className = 'diff-meter';
+        const addBar = document.createElement('div');
+        addBar.className = 'diff-meter-add';
+        addBar.style.width = addPct + '%';
+        const delBar = document.createElement('div');
+        delBar.className = 'diff-meter-del';
+        delBar.style.width = (100 - addPct) + '%';
+        meter.appendChild(addBar);
+        meter.appendChild(delBar);
+        parts.push(meter);
+      }
+      container.replaceChildren.apply(container, parts);
+    }
+
+    function splitDesignPoints(raw) {
+      const cleaned = String(raw || '').trim();
+      if (!cleaned) return [];
+      const paragraphs = cleaned.split(/\\n+/).map((line) => line.replace(/^\\s*[-*•\\d.)]+\\s*/, '').trim()).filter(Boolean);
+      if (paragraphs.length >= 2) {
+        return paragraphs;
+      }
+      const sentences = cleaned
+        .split(/(?<=[。！？!?]|\\.\\s)\\s*/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      return sentences.length > 0 ? sentences : [cleaned];
+    }
+
+    function renderDesignSummary(rawDesign) {
+      const card = byId('design-card');
+      const cleaned = String(rawDesign || '').trim();
+      card.hidden = cleaned.length === 0;
+      if (cleaned.length === 0) return;
+
+      const points = splitDesignPoints(cleaned);
+      const preview = points.slice(0, 3);
+      const truncated = points.length > 3 || cleaned.length > 280;
+      const pointsEl = byId('overview-design-points');
+      pointsEl.replaceChildren.apply(pointsEl, preview.map((entry, idx) => {
+        const item = document.createElement('div');
+        item.className = 'design-point';
+        const num = document.createElement('span');
+        num.className = 'design-point-num';
+        num.textContent = String(idx + 1) + '.';
+        const body = document.createElement('span');
+        const compact = entry.length > 140 ? (entry.slice(0, 137).trim() + '\u2026') : entry;
+        appendInlineRich(body, compact);
+        item.appendChild(num);
+        item.appendChild(body);
+        return item;
+      }));
+
+      const more = byId('design-more');
+      more.hidden = !truncated;
+      more.open = false;
+      if (truncated) {
+        renderRichText(byId('overview-design'), cleaned);
+      }
+    }
+
+    function resolveOverviewDiagram(explicitDiagram) {
+      if (explicitDiagram && explicitDiagram.nodes && explicitDiagram.nodes.length > 0) {
+        return { diagram: explicitDiagram, synthesized: false };
+      }
+      const roots = (state.steps || []).filter((s) => s.depth === 0);
+      if (roots.length === 0) {
+        return { diagram: null, synthesized: false };
+      }
+      const rootIds = {};
+      roots.forEach((r) => { rootIds[r.id] = true; });
+      const nodes = roots.slice(0, 12).map((r) => ({
+        id: r.id,
+        label: r.title,
+        detail: r.excerpt || r.path || '',
+        stepId: r.id,
+      }));
+      const edges = [];
+      roots.forEach((r) => {
+        (r.flowAfter || []).forEach((pred) => {
+          if (rootIds[pred]) {
+            edges.push({ from: pred, to: r.id });
+          }
+        });
+      });
+      if (edges.length === 0 && nodes.length > 1) {
+        for (let i = 0; i < nodes.length - 1; i += 1) {
+          edges.push({ from: nodes[i].id, to: nodes[i + 1].id });
+        }
+      }
+      return { diagram: { nodes: nodes, edges: edges }, synthesized: true };
+    }
+
+    function renderDiagram(explicitDiagram) {
       const section = byId('diagram-section');
-      if (!diagram || !diagram.nodes || diagram.nodes.length === 0) {
+      const resolved = resolveOverviewDiagram(explicitDiagram);
+      activeDiagram = resolved.diagram;
+      if (!activeDiagram || !activeDiagram.nodes || activeDiagram.nodes.length === 0) {
         section.hidden = true;
         return;
       }
       section.hidden = false;
-      const levels = computeDiagramLevels(diagram.nodes, diagram.edges || []);
+      text('diagram-hint', resolved.synthesized ? MESSAGES.diagramFallbackHint : MESSAGES.diagramHint);
+      const stepById = {};
+      (state.steps || []).forEach((s) => { stepById[s.id] = s; });
+
+      const edges = activeDiagram.edges || [];
+      const hasEdgeLabels = edges.some((e) => Boolean(e.label));
+      const levels = computeDiagramLevels(activeDiagram.nodes, edges);
       const grouped = [];
-      diagram.nodes.forEach((node) => {
+      activeDiagram.nodes.forEach((node) => {
         const lvl = levels[node.id] || 0;
         if (!grouped[lvl]) grouped[lvl] = [];
         grouped[lvl].push(node);
       });
       const layersEl = byId('diagram-layers');
-      layersEl.replaceChildren.apply(layersEl, grouped.filter(Boolean).map((layerNodes) => {
+      layersEl.className = 'diagram-layers' + (hasEdgeLabels ? ' labeled' : '');
+      layersEl.replaceChildren.apply(layersEl, grouped.filter(Boolean).map((layerNodes, layerIdx) => {
         const row = document.createElement('div');
         row.className = 'diagram-layer';
         layerNodes.forEach((node) => {
+          const linkedStep = node.stepId ? stepById[node.stepId] : undefined;
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'diagram-node' + (node.stepId ? ' linked' : '');
+          btn.className = 'diagram-node accent-' + String(layerIdx % 4) + (node.stepId ? ' linked' : '');
           btn.dataset.nodeId = node.id;
           if (!node.stepId) btn.disabled = true;
+          if (linkedStep && linkedStep.role) {
+            const roleTag = document.createElement('span');
+            roleTag.className = 'diagram-node-role';
+            roleTag.textContent = (MESSAGES.roles && MESSAGES.roles[linkedStep.role]) || linkedStep.role;
+            btn.appendChild(roleTag);
+          }
+          const top = document.createElement('div');
+          top.className = 'diagram-node-top';
           const lbl = document.createElement('span');
           lbl.className = 'diagram-node-label';
           lbl.textContent = node.label;
-          btn.appendChild(lbl);
+          top.appendChild(lbl);
+          if (node.stepId) {
+            const jump = document.createElement('span');
+            jump.className = 'diagram-node-jump';
+            jump.setAttribute('aria-hidden', 'true');
+            jump.textContent = '\u2197';
+            top.appendChild(jump);
+          }
+          btn.appendChild(top);
           if (node.detail) {
             const det = document.createElement('span');
             det.className = 'diagram-node-detail';
             det.textContent = node.detail;
             btn.appendChild(det);
           }
+          btn.addEventListener('mouseenter', () => highlightDiagramEdges(node.id));
+          btn.addEventListener('mouseleave', () => highlightDiagramEdges(null));
           if (node.stepId) {
             btn.addEventListener('click', () => send('selectStep', { stepId: node.stepId }));
           }
@@ -1206,6 +1568,23 @@ function script(): string {
         return row;
       }));
       requestAnimationFrame(drawDiagramEdges);
+    }
+
+    function highlightDiagramEdges(nodeId) {
+      const svg = byId('diagram-edges');
+      if (!svg) return;
+      Array.prototype.forEach.call(svg.querySelectorAll('path[data-from]'), (path) => {
+        if (!nodeId) {
+          path.setAttribute('class', '');
+          path.setAttribute('marker-end', 'url(#diagram-arrow)');
+        } else if (path.dataset.from === nodeId || path.dataset.to === nodeId) {
+          path.setAttribute('class', 'highlight');
+          path.setAttribute('marker-end', 'url(#diagram-arrow-active)');
+        } else {
+          path.setAttribute('class', 'dimmed');
+          path.setAttribute('marker-end', 'url(#diagram-arrow)');
+        }
+      });
     }
 
     function computeDiagramLevels(nodes, edges) {
@@ -1234,34 +1613,108 @@ function script(): string {
       return levels;
     }
 
+    function estimateLabelWidth(label) {
+      let width = 14;
+      for (let i = 0; i < label.length; i += 1) {
+        width += label.charCodeAt(i) > 255 ? 11 : 6.5;
+      }
+      return Math.min(180, Math.max(30, Math.ceil(width)));
+    }
+
     function drawDiagramEdges() {
       const svg = byId('diagram-edges');
       const canvas = byId('diagram-canvas');
-      const diagram = state && state.overview && state.overview.diagram;
-      if (!diagram || !canvas || byId('diagram-section').hidden) return;
+      if (!activeDiagram || !canvas || byId('diagram-section').hidden) return;
       const origin = canvas.getBoundingClientRect();
       const boxes = {};
       Array.prototype.forEach.call(canvas.querySelectorAll('.diagram-node[data-node-id]'), (el) => {
         const r = el.getBoundingClientRect();
         boxes[el.dataset.nodeId] = {
           cx: r.left - origin.left + r.width / 2,
+          cy: r.top - origin.top + r.height / 2,
+          left: r.left - origin.left,
+          right: r.right - origin.left,
           top: r.top - origin.top,
           bottom: r.bottom - origin.top,
         };
       });
-      const shapes = [];
-      (diagram.edges || []).forEach((edge) => {
+      const ns = 'http://www.w3.org/2000/svg';
+      const defs = document.createElementNS(ns, 'defs');
+      [
+        { id: 'diagram-arrow', opacity: '0.78' },
+        { id: 'diagram-arrow-active', opacity: '1' },
+      ].forEach((spec) => {
+        const marker = document.createElementNS(ns, 'marker');
+        marker.setAttribute('id', spec.id);
+        marker.setAttribute('viewBox', '0 0 8 8');
+        marker.setAttribute('refX', '7');
+        marker.setAttribute('refY', '4');
+        marker.setAttribute('markerWidth', '6');
+        marker.setAttribute('markerHeight', '6');
+        marker.setAttribute('orient', 'auto');
+        const arrow = document.createElementNS(ns, 'path');
+        arrow.setAttribute('d', 'M 0 1 L 7 4 L 0 7 z');
+        arrow.setAttribute('fill', 'var(--vscode-textLink-foreground)');
+        arrow.setAttribute('fill-opacity', spec.opacity);
+        marker.appendChild(arrow);
+        defs.appendChild(marker);
+      });
+
+      const shapes = [defs];
+      const labels = [];
+      (activeDiagram.edges || []).forEach((edge) => {
         const a = boxes[edge.from];
         const b = boxes[edge.to];
         if (!a || !b) return;
-        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        const midY = (a.bottom + b.top) / 2;
-        path.setAttribute('d',
-          'M' + a.cx + ' ' + a.bottom +
-          ' C' + a.cx + ' ' + midY + ' ' + b.cx + ' ' + midY + ' ' + b.cx + ' ' + b.top);
+        const path = document.createElementNS(ns, 'path');
+        path.dataset.from = edge.from;
+        path.dataset.to = edge.to;
+        path.setAttribute('marker-end', 'url(#diagram-arrow)');
+        let labelX;
+        let labelY;
+        const sameRow = Math.abs(a.cy - b.cy) < 16;
+        if (sameRow) {
+          const leftToRight = a.cx <= b.cx;
+          const x1 = leftToRight ? a.right : a.left;
+          const x2 = leftToRight ? b.left : b.right;
+          const midX = (x1 + x2) / 2;
+          path.setAttribute('d', 'M' + x1 + ' ' + a.cy + ' L' + x2 + ' ' + b.cy);
+          labelX = midX;
+          labelY = a.cy - 10;
+        } else {
+          const y1 = a.bottom;
+          const y2 = b.top - 2;
+          const midY = (y1 + y2) / 2;
+          path.setAttribute('d',
+            'M' + a.cx + ' ' + y1 +
+            ' C' + a.cx + ' ' + midY + ' ' + b.cx + ' ' + midY + ' ' + b.cx + ' ' + y2);
+          labelX = (a.cx + b.cx) / 2;
+          labelY = midY;
+        }
         shapes.push(path);
+        if (edge.label) {
+          const g = document.createElementNS(ns, 'g');
+          const textVal = edge.label.length > 22 ? (edge.label.slice(0, 21) + '\u2026') : edge.label;
+          const w = estimateLabelWidth(textVal);
+          const h = 16;
+          const rect = document.createElementNS(ns, 'rect');
+          rect.setAttribute('class', 'edge-pill');
+          rect.setAttribute('x', String(labelX - w / 2));
+          rect.setAttribute('y', String(labelY - h / 2));
+          rect.setAttribute('width', String(w));
+          rect.setAttribute('height', String(h));
+          rect.setAttribute('rx', '8');
+          const txt = document.createElementNS(ns, 'text');
+          txt.setAttribute('class', 'edge-label');
+          txt.setAttribute('x', String(labelX));
+          txt.setAttribute('y', String(labelY));
+          txt.textContent = textVal;
+          g.appendChild(rect);
+          g.appendChild(txt);
+          labels.push(g);
+        }
       });
-      svg.replaceChildren.apply(svg, shapes);
+      svg.replaceChildren.apply(svg, shapes.concat(labels));
     }
 
     function renderChaptersPreview() {
@@ -1269,20 +1722,40 @@ function script(): string {
       const section = byId('chapters-preview-section');
       section.hidden = roots.length === 0;
       const container = byId('chapters-preview');
-      container.replaceChildren.apply(container, roots.map((root) => {
+      container.replaceChildren.apply(container, roots.map((root, idx) => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'chapter-btn';
-        const left = document.createElement('span');
-        left.textContent = root.title;
-        const right = document.createElement('span');
-        right.className = 'chapter-btn-meta';
+        btn.className = 'chapter-card';
+        const num = document.createElement('span');
+        num.className = 'chapter-num';
+        num.textContent = String(idx + 1);
+        const body = document.createElement('div');
+        body.className = 'chapter-body';
+        const head = document.createElement('div');
+        head.className = 'chapter-head';
+        const title = document.createElement('span');
+        title.className = 'chapter-title';
+        title.textContent = root.title;
+        const meta = document.createElement('span');
+        meta.className = 'chapter-btn-meta';
         const parts = [];
-        if (root.path) parts.push(root.path);
+        if (root.childCount > 0) parts.push(format(MESSAGES.chapterBlocks, root.childCount));
+        else if (root.path) parts.push(root.path);
         if (root.messageCount > 0) parts.push('\ud83d\udcac ' + root.messageCount);
-        right.textContent = parts.join(' \u00b7 ');
-        btn.appendChild(left);
-        btn.appendChild(right);
+        if (root.reviewState === 'question') parts.push('?');
+        else if (root.reviewState === 'read') parts.push('\u2713');
+        meta.textContent = parts.join(' \u00b7 ');
+        head.appendChild(title);
+        head.appendChild(meta);
+        body.appendChild(head);
+        if (root.excerpt) {
+          const ex = document.createElement('div');
+          ex.className = 'chapter-excerpt';
+          ex.textContent = root.excerpt;
+          body.appendChild(ex);
+        }
+        btn.appendChild(num);
+        btn.appendChild(body);
         btn.addEventListener('click', () => send('selectStep', { stepId: root.id }));
         return btn;
       }));
@@ -1821,5 +2294,7 @@ function script(): string {
       }
       container.replaceChildren.apply(container, boxes);
     }
+
+    send('ready');
   `;
 }

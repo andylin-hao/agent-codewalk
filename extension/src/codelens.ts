@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 
 import { messagesFor } from "./i18n.js";
-import type { WalkthroughPlayer } from "./player.js";
+import { effectiveLanguage, type WalkthroughPlayer } from "./player.js";
 
 /**
  * Puts the walkthrough next to the code.
@@ -24,7 +24,7 @@ export class StepCodeLensProvider implements vscode.CodeLensProvider, vscode.Dis
     if (document.uri.scheme !== "file") {
       return [];
     }
-    const messages = messagesFor(vscode.env.language);
+    const messages = messagesFor(effectiveLanguage());
     const located = this.player.locateSteps(document.uri.fsPath, document.getText());
     const lenses: vscode.CodeLens[] = [];
     for (const entry of located) {

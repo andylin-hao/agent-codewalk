@@ -965,6 +965,10 @@ describe("WalkthroughPlayer", () => {
     await customPlayer.setReasoningEffort("xhigh");
     expect(customPlayer.getState().reasoningEffort).toBe("xhigh");
     expect(mockState.configuration.get("agentCodeWalk.reasoningEffort")).toBe("xhigh");
+    await customPlayer.setLanguagePreference("zh-CN");
+    expect(customPlayer.getState().languagePreference).toBe("zh-CN");
+    expect(mockState.configuration.get("agentCodeWalk.language")).toBe("zh-CN");
+    await customPlayer.setLanguagePreference("en");
     mockState.configuration.set("agentCodeWalk.timeoutSeconds", 180);
     customPlayer.syncConfiguration();
 

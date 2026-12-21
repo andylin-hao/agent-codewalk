@@ -18,7 +18,7 @@ import { resolveAnchor } from "./anchors.js";
 import type { StepDiffProvider } from "./diff.js";
 import { EMPTY_BRANCH_INFO, inspectGitBranch } from "./git.js";
 import { EMPTY_GRAPH, buildGraph } from "./graph.js";
-import { messagesFor } from "./i18n.js";
+import { messagesFor, parseLanguagePreference, resolveLanguage } from "./i18n.js";
 import { VERSION } from "./installer.js";
 import { staleCompanion } from "./staleness.js";
 import { SessionStore, candidateRoots, type StoredWalkthrough } from "./storage.js";
@@ -45,6 +45,7 @@ import type {
   ExplanationMode,
   GenerationStatus,
   InlineDiffLine,
+  LanguagePreference,
   LocalCliAgent,
   PreferredAgent,
   ReasoningEffort,
@@ -212,6 +213,14 @@ export class WalkthroughPlayer implements vscode.Disposable {
     await vscode.workspace
       .getConfiguration("agentCodeWalk")
       .update("reasoningEffort", effort, vscode.ConfigurationTarget.Global);
+    this.emit();
+  }
+
+  /** Persists the user's chosen display and walkthrough generation language. */
+  public async setLanguagePreference(language: LanguagePreference): Promise<void> {
+    await vscode.workspace
+      .getConfiguration("agentCodeWalk")
+      .update("language", language, vscode.ConfigurationTarget.Global);
     this.emit();
   }
 
@@ -526,13 +535,13 @@ export class WalkthroughPlayer implements vscode.Disposable {
     }
     const root = await this.resolvePrimaryWorkspaceRoot();
     if (root === undefined) {
-      this.generation = { running: false, error: messagesFor(vscode.env.language).noGitRepo };
+      this.generation = { running: false, error: messagesFor(effectiveLanguage()).noGitRepo };
       this.emit();
       return;
     }
     const branchInfo = await this.refreshBranchInfo();
     if (!branchInfo.isGitRepo) {
-      this.generation = { running: false, error: messagesFor(vscode.env.language).noGitRepo };
+      this.generation = { running: false, error: messagesFor(effectiveLanguage()).noGitRepo };
       this.emit();
       return;
     }
@@ -543,7 +552,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const preferredAgent = configuredPreferredAgent();
     const effort = configuredReasoningEffort();
     const timeoutMs = configuredTimeoutMs();
-    const language = vscode.env.language;
+    const language = effectiveLanguage();
     const beforeIds = new Set(this.sessions.map((session) => session.walkthrough.id));
     const controller = new AbortController();
     this.generationController = controller;
@@ -723,7 +732,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
             : { selectionRange: selection.selectionRange }),
           history: priorHistory,
           question,
-          language: vscode.env.language,
+          language: effectiveLanguage(),
           preferredAgent: configuredPreferredAgent(),
           effort: configuredReasoningEffort(),
           timeoutMs: configuredTimeoutMs(),
@@ -800,7 +809,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     if (this.active === undefined) {
       return undefined;
     }
-    return buildReviewMarkdown(this.active.walkthrough, this.threads, vscode.env.language);
+    return buildReviewMarkdown(this.active.walkthrough, this.threads, effectiveLanguage());
   }
 
   public async deleteActive(): Promise<void> {
@@ -856,7 +865,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const stale = staleCompanion(walkthrough?.companionVersion, VERSION);
     const step = this.currentStep();
     const steps = this.stepSummaries();
-    const messages = messagesFor(vscode.env.language);
+    const messages = messagesFor(effectiveLanguage());
     return {
       sessions: this.sessions.map(
         (session): SessionSummary => ({
@@ -910,6 +919,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
       branchInfo: this.branchInfo,
       preferredAgent: configuredPreferredAgent(),
       reasoningEffort: configuredReasoningEffort(),
+      languagePreference: configuredLanguagePreference(),
       availableAgents: this.availableAgents.map((id) => ({
         id,
         label: agentDisplayName(id),
@@ -1116,6 +1126,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
         return [];
       }
       const hasChildren = this.hasChildren(step.id);
+      const childCount = walkthrough.steps.filter((candidate) => candidate.parentId === step.id).length;
+      const excerpt = conciseExcerpt(step.explanation);
       const thread = this.threads.targets[step.id];
       return [
         {
@@ -1133,6 +1145,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
           depth: step.depth,
           hasChildren,
           expanded: hasChildren && this.expanded.has(step.id),
+          ...(childCount > 0 ? { childCount } : {}),
+          ...(excerpt.length > 0 ? { excerpt } : {}),
           messageCount: thread?.messages.length ?? 0,
           reviewState: thread?.reviewState ?? "unread",
         },
@@ -1195,6 +1209,33 @@ function shouldStartOnOverview(walkthrough: {
   readonly overview?: unknown;
 }): boolean {
   return walkthrough.kind === "branch" || walkthrough.overview !== undefined;
+}
+
+/** Returns the configured language preference (`auto`, `zh-CN`, or `en`). */
+export function configuredLanguagePreference(): LanguagePreference {
+  const value = vscode.workspace
+    .getConfiguration("agentCodeWalk")
+    .get<string>("language", "auto");
+  return parseLanguagePreference(value);
+}
+
+/** Returns the effective language tag used for UI labels and agent prompts. */
+export function effectiveLanguage(): string {
+  return resolveLanguage(configuredLanguagePreference(), vscode.env.language);
+}
+
+function conciseExcerpt(text: string): string {
+  const firstLine = text
+    .replaceAll(/\s+/gu, " ")
+    .trim();
+  if (firstLine.length === 0) {
+    return "";
+  }
+  const sentenceEnd = /^(.{10,120}?[。.!?！？])(?:\s|$)/u.exec(firstLine);
+  if (sentenceEnd?.[1] !== undefined) {
+    return sentenceEnd[1];
+  }
+  return firstLine.length <= 120 ? firstLine : `${firstLine.slice(0, 117).trimEnd()}…`;
 }
 
 function configuredPreferredAgent(): PreferredAgent {

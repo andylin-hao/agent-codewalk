@@ -1,4 +1,4 @@
-import type { ChangeKind, ReasoningEffort, StepRole } from "./types.js";
+import type { ChangeKind, LanguagePreference, ReasoningEffort, StepRole } from "./types.js";
 
 // User-visible strings for the walkthrough view.
 //
@@ -18,6 +18,8 @@ export interface Messages {
   readonly agentMissingSuffix: string;
   readonly effortLabel: string;
   readonly efforts: Readonly<Record<ReasoningEffort, string>>;
+  readonly languageLabel: string;
+  readonly languages: Readonly<Record<LanguagePreference, string>>;
   readonly generatingTitle: string;
   readonly generatingMetaFiles: string;
   readonly generatingMetaTurns: string;
@@ -38,8 +40,16 @@ export interface Messages {
   readonly enterChapter: string;
   readonly problemHeading: string;
   readonly designHeading: string;
+  readonly designShowMore: string;
+  readonly designShowLess: string;
   readonly diagramHeading: string;
   readonly diagramHint: string;
+  readonly diagramFallbackHint: string;
+  readonly statsFiles: string;
+  readonly statsCommits: string;
+  readonly statsChapters: string;
+  readonly statsBlocks: string;
+  readonly chapterBlocks: string;
   readonly takeawaysHeading: string;
   readonly chaptersHeading: string;
   readonly commitsHeading: string;
@@ -117,6 +127,12 @@ const english: Messages = {
     xhigh: "XHigh",
     max: "Max",
   },
+  languageLabel: "Language",
+  languages: {
+    auto: "Auto",
+    "zh-CN": "中文",
+    en: "English",
+  },
   generatingTitle: "Analyzing branch diff and writing walkthrough…",
   generatingMetaFiles: "{0} file(s) read",
   generatingMetaTurns: "turn {0}",
@@ -136,10 +152,18 @@ const english: Messages = {
   backToOverview: "← Overview",
   startReading: "Start block-by-block walk →",
   enterChapter: "Open first code block →",
-  problemHeading: "Problem & goal",
-  designHeading: "Overall design",
+  problemHeading: "Goal",
+  designHeading: "Design highlights",
+  designShowMore: "Show full design notes",
+  designShowLess: "Hide full design notes",
   diagramHeading: "Architecture & flow",
-  diagramHint: "Click a highlighted node to jump straight to that chapter or code block.",
+  diagramHint: "Click any highlighted node to jump straight to that chapter or code block.",
+  diagramFallbackHint: "Visual flow synthesized from chapters. Click any node to open it.",
+  statsFiles: "{0} files",
+  statsCommits: "{0} commits",
+  statsChapters: "{0} chapters",
+  statsBlocks: "{0} blocks",
+  chapterBlocks: "{0} blocks",
   takeawaysHeading: "Key takeaways & review focus",
   chaptersHeading: "Core chapters",
   commitsHeading: "Branch commits",
@@ -241,6 +265,12 @@ const simplifiedChinese: Messages = {
     xhigh: "极高",
     max: "最大",
   },
+  languageLabel: "语言",
+  languages: {
+    auto: "自动",
+    "zh-CN": "中文",
+    en: "English",
+  },
   generatingTitle: "正在分析分支 Diff 并生成脉络讲解…",
   generatingMetaFiles: "已读 {0} 个文件",
   generatingMetaTurns: "第 {0} 轮",
@@ -259,10 +289,18 @@ const simplifiedChinese: Messages = {
   backToOverview: "← 总体设计",
   startReading: "开始逐块阅读 →",
   enterChapter: "进入本章第 1 块代码 →",
-  problemHeading: "要解决的问题",
-  designHeading: "总体设计与思路",
-  diagramHeading: "核心架构与脉络图",
-  diagramHint: "点击图中带链接的节点，直接跳转到对应章节或代码块。",
+  problemHeading: "目标",
+  designHeading: "设计要点",
+  designShowMore: "展开完整设计说明",
+  designShowLess: "收起完整设计说明",
+  diagramHeading: "架构与流转图",
+  diagramHint: "点击图中高亮节点，直接跳转到对应章节或代码块。",
+  diagramFallbackHint: "根据章节脉络生成的结构图，点击节点即可跳转。",
+  statsFiles: "{0} 文件",
+  statsCommits: "{0} 提交",
+  statsChapters: "{0} 章节",
+  statsBlocks: "{0} 代码块",
+  chapterBlocks: "{0} 块",
   takeawaysHeading: "关键要点与 Review 关注点",
   chaptersHeading: "核心章节脉络",
   commitsHeading: "分支提交记录",
@@ -345,6 +383,19 @@ const simplifiedChinese: Messages = {
  */
 export function messagesFor(language: string): Messages {
   return language.toLowerCase().startsWith("zh") ? simplifiedChinese : english;
+}
+
+/** Parses a stored setting value into a valid language preference. */
+export function parseLanguagePreference(value: unknown): LanguagePreference {
+  if (value === "zh-CN" || value === "en") {
+    return value;
+  }
+  return "auto";
+}
+
+/** Resolves the effective BCP-47 language tag from user preference and editor locale. */
+export function resolveLanguage(preference: LanguagePreference, editorLanguage: string): string {
+  return preference === "auto" ? editorLanguage : preference;
 }
 
 /** Substitutes `{0}`, `{1}`, … in a message. */

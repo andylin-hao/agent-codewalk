@@ -4,6 +4,25 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.4
+
+### Language switcher and visual-first Overview
+
+- Add selectable display and generation language (`agentCodeWalk.language`: `auto`,
+  `zh-CN`, or `en`) with a compact switcher in the sidebar header. Changing the language
+  immediately re-renders the sidebar UI and applies to subsequent branch walkthroughs,
+  follow-up Q&A, CodeLens, and exported notes.
+- Redesign the **Overview** page to be visual-first instead of a wall of text:
+  - Lead with compact branch stat chips and a proportional additions/deletions meter bar,
+    a one-line goal banner, and a centerpiece interactive SVG architecture diagram with
+    directional arrowheads, edge-label pills, hover edge highlighting, accent-colored
+    nodes, and automatic chapter-flow synthesis when a session omits `overview.diagram`.
+  - Render top-level chapters as a numbered timeline roadmap with block counts, concise
+    excerpts, and review badges, and render takeaways as scannable cards.
+  - Automatically break verbose design prose into 2–3 concise highlight points with a
+    collapsible full-notes toggle, and tighten the branch prompt and portable skill to
+    produce diagram-first, concise overviews.
+
 ## 0.9.3
 
 ### Adjustable reasoning effort and no-timeout deep thinking

@@ -7,7 +7,7 @@ import { StepDiffProvider } from "./diff.js";
 import { isSafeGitRef } from "./git.js";
 import { format, messagesFor } from "./i18n.js";
 import { IntegrationInstaller, VERSION } from "./installer.js";
-import { WalkthroughPlayer } from "./player.js";
+import { WalkthroughPlayer, effectiveLanguage } from "./player.js";
 import { SessionStore } from "./storage.js";
 import { OVERVIEW_TARGET_ID } from "./threads.js";
 import { configuredTrigger, writeCompanionTrigger } from "./trigger.js";
@@ -41,7 +41,10 @@ export function activate(context: vscode.ExtensionContext): void {
       if (event.affectsConfiguration("agentCodeWalk.preferredAgent")) {
         void player.refreshAvailableAgents();
       }
-      if (event.affectsConfiguration("agentCodeWalk.reasoningEffort")) {
+      if (
+        event.affectsConfiguration("agentCodeWalk.reasoningEffort") ||
+        event.affectsConfiguration("agentCodeWalk.language")
+      ) {
         player.syncConfiguration();
       }
     }),
@@ -152,10 +155,11 @@ export async function explainBranchWithBase(
   player: WalkthroughPlayer,
   output: vscode.LogOutputChannel,
 ): Promise<void> {
-  const chinese = vscode.env.language.toLowerCase().startsWith("zh");
+  const language = effectiveLanguage();
+  const chinese = language.toLowerCase().startsWith("zh");
   const info = await player.refreshBranchInfo();
   if (!info.isGitRepo) {
-    await vscode.window.showInformationMessage(messagesFor(vscode.env.language).noGitRepo);
+    await vscode.window.showInformationMessage(messagesFor(language).noGitRepo);
     return;
   }
   const picks: BasePick[] = [
@@ -255,8 +259,9 @@ export async function askAboutSelection(
   output: vscode.LogOutputChannel,
 ): Promise<void> {
   const state = player.getState();
+  const language = effectiveLanguage();
   if (state.stepCount === 0) {
-    await vscode.window.showInformationMessage(messagesFor(vscode.env.language).noWalkthrough);
+    await vscode.window.showInformationMessage(messagesFor(language).noWalkthrough);
     return;
   }
   const editor = vscode.window.activeTextEditor;
@@ -266,7 +271,7 @@ export async function askAboutSelection(
     await player.focusAsk(state.step?.id ?? OVERVIEW_TARGET_ID);
     return;
   }
-  const chinese = vscode.env.language.toLowerCase().startsWith("zh");
+  const chinese = language.toLowerCase().startsWith("zh");
   const startLine = selection.start.line + 1;
   const endLine = selection.end.line + 1;
   const lines: string[] = [];
@@ -298,13 +303,14 @@ export async function askAboutSelection(
 
 /** Copies local Q&A notes and flagged review questions to the clipboard. */
 export async function copyReviewSummary(player: WalkthroughPlayer): Promise<void> {
+  const language = effectiveLanguage();
   const markdown = player.exportReviewMarkdown();
   if (markdown === undefined) {
-    await vscode.window.showInformationMessage(messagesFor(vscode.env.language).noWalkthrough);
+    await vscode.window.showInformationMessage(messagesFor(language).noWalkthrough);
     return;
   }
   await vscode.env.clipboard.writeText(markdown);
-  const chinese = vscode.env.language.toLowerCase().startsWith("zh");
+  const chinese = language.toLowerCase().startsWith("zh");
   await vscode.window.showInformationMessage(
     chinese ? "已复制讲解追问与批注摘要到剪贴板。" : "Copied walkthrough questions and notes to the clipboard.",
   );
@@ -332,9 +338,10 @@ interface StepPick extends vscode.QuickPickItem {
 
 /** Offers every step of the active walkthrough in one searchable list. */
 export async function jumpToStep(player: WalkthroughPlayer): Promise<void> {
+  const language = effectiveLanguage();
   const state = player.getState();
   if (state.steps.length === 0) {
-    await vscode.window.showInformationMessage(messagesFor(vscode.env.language).noWalkthrough);
+    await vscode.window.showInformationMessage(messagesFor(language).noWalkthrough);
     return;
   }
   const picks: StepPick[] = state.steps.map((step) => ({
@@ -342,7 +349,7 @@ export async function jumpToStep(player: WalkthroughPlayer): Promise<void> {
     description:
       step.path !== undefined && step.startLine !== undefined
         ? `${step.path}:${String(step.startLine)}`
-        : messagesFor(vscode.env.language).chaptersGroup,
+        : messagesFor(language).chaptersGroup,
     ...(step.active ? { detail: "Current step" } : {}),
     stepId: step.id,
   }));
@@ -366,7 +373,7 @@ async function announce(
   if (!enabled) {
     return;
   }
-  const messages = messagesFor(vscode.env.language);
+  const messages = messagesFor(effectiveLanguage());
   const template =
     kind === "branch"
       ? messages.branchPublishedNotice

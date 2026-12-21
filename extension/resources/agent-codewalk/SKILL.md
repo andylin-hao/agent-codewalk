@@ -46,11 +46,11 @@ Use `inspect_branch_diff` followed by `publish_branch_walkthrough` when the user
 
 - No `begin_task` and no baseline.
 - Call `inspect_branch_diff` first to see the merge base, commit subjects, changed files, line counts, and exact changed hunks.
-- **Lead with the big picture.** Fill `overview`:
-  - `problem`: what requirement or defect this branch solves.
-  - `design`: the overall architectural strategy and before-vs-after mental model.
-  - `takeaways`: 2 to 5 key invariants, trade-offs, or review focus points.
-  - `diagram`: 3 to 8 high-level nodes with directional edges, linking key nodes to their chapter or step `stepId` so clicking a node jumps directly there.
+- **Lead with a visual-first overview (no walls of text).** Fill `overview`:
+  - `problem`: 1 concise sentence stating what requirement or defect this branch solves.
+  - `design`: 2 to 3 short bullet lines summarizing core design decisions; express component relationships in `diagram` instead of long paragraphs.
+  - `diagram`: 4 to 8 high-level nodes with short `detail` captions, directional edges carrying short verb `label`s, and `stepId` links so clicking any node jumps straight to its chapter or code block.
+  - `takeaways`: 2 to 4 crisp one-line invariants, trade-offs, or review focus points.
 - **Stay strictly on the core narrative.** Focus on the key design and logic blocks (typically 3 to 5 conceptual chapters and 6 to 15 core code steps). Skip boilerplate, repetitive imports, formatting, lockfiles, and mechanical glue—the companion records omitted hunks automatically for on-demand inspection.
 - Use conceptual chapter parents (omit `path`, `startLine`, `endLine`, and set `role: "chapter"`) to organize the story by design stage rather than file order.
 - Assign each code step a `role` (`entry`, `core`, `data`, `wiring`, `guard`, `test`, or `context`) so the reader always knows how the snippet maps back to the overall design.
