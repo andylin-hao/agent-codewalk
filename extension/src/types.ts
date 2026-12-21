@@ -6,6 +6,12 @@ export type LocalCliAgent = "claude-code" | "codex" | "opencode" | "antigravity"
 /** User preference for choosing a local agent CLI. */
 export type PreferredAgent = "auto" | LocalCliAgent;
 
+/** One detected local CLI agent offered in the sidebar selector. */
+export interface LocalAgentOption {
+  readonly id: LocalCliAgent;
+  readonly label: string;
+}
+
 /** Narrative depth/angle when explaining a branch diff. */
 export type BranchWalkthroughStyle = "core" | "review" | "onboarding";
 
@@ -242,6 +248,9 @@ export interface GenerationStatus {
   readonly agent?: LocalCliAgent;
   readonly baseRef?: string;
   readonly startedAt?: number;
+  readonly filesRead?: number;
+  readonly turns?: number;
+  readonly recentEvents?: readonly string[];
   readonly error?: string;
 }
 
@@ -249,6 +258,8 @@ export interface GenerationStatus {
 export interface AskStatus {
   readonly targetId?: string;
   readonly running: boolean;
+  readonly stage?: string;
+  readonly startedAt?: number;
   readonly error?: string;
 }
 
@@ -350,6 +361,8 @@ export interface ViewState {
   readonly uncoveredFiles: readonly UncoveredFileGroup[];
   readonly excludedChanges: readonly ExcludedChange[];
   readonly branchInfo: BranchInfo;
+  readonly preferredAgent: PreferredAgent;
+  readonly availableAgents: readonly LocalAgentOption[];
   readonly generation: GenerationStatus;
   readonly ask: AskStatus;
   readonly threads: Readonly<Record<string, TargetThread>>;

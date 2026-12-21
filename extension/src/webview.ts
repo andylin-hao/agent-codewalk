@@ -6,7 +6,7 @@ import { type Messages, messagesFor } from "./i18n.js";
 import { VERSION } from "./installer.js";
 import type { WalkthroughPlayer } from "./player.js";
 import { OVERVIEW_TARGET_ID } from "./threads.js";
-import type { ExplanationMode, ViewState } from "./types.js";
+import type { ExplanationMode, PreferredAgent, ViewState } from "./types.js";
 
 type ViewMessage =
   | { readonly type: "next" }
@@ -28,6 +28,7 @@ type ViewMessage =
   | { readonly type: "toggleStep"; readonly stepId: string }
   | { readonly type: "activateStep"; readonly stepId: string }
   | { readonly type: "setMode"; readonly mode: ExplanationMode }
+  | { readonly type: "setPreferredAgent"; readonly agent: PreferredAgent }
   | {
       readonly type: "openFile";
       readonly path: string;
@@ -93,6 +94,7 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
       case "refresh":
         await this.player.refresh();
         await this.player.refreshBranchInfo();
+        await this.player.refreshAvailableAgents();
         break;
       case "select":
         await this.player.select(message.sessionId);
@@ -108,6 +110,9 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
         break;
       case "setMode":
         await this.player.setMode(message.mode);
+        break;
+      case "setPreferredAgent":
+        await this.player.setPreferredAgent(message.agent);
         break;
       case "showDiff":
         await this.player.showDiff();
@@ -193,6 +198,9 @@ export function parseMessage(value: unknown): ViewMessage {
   if (type === "setMode" && "mode" in value && isMode(value.mode)) {
     return { type, mode: value.mode };
   }
+  if (type === "setPreferredAgent" && "agent" in value && isPreferredAgent(value.agent)) {
+    return { type, agent: value.agent };
+  }
   if (type === "openFile" && hasText(value, "path") && hasPositiveInteger(value, "startLine")) {
     const endLine = hasPositiveInteger(value, "endLine") ? value.endLine : undefined;
     return {
@@ -216,6 +224,16 @@ export function parseMessage(value: unknown): ViewMessage {
 
 function isMode(value: unknown): value is ExplanationMode {
   return value === "file" || value === "graph";
+}
+
+function isPreferredAgent(value: unknown): value is PreferredAgent {
+  return (
+    value === "auto" ||
+    value === "claude-code" ||
+    value === "codex" ||
+    value === "opencode" ||
+    value === "antigravity"
+  );
 }
 
 function hasText<Key extends string>(
@@ -277,6 +295,10 @@ export function html(messages: Messages = messagesFor("en")): string {
       <span id="branch-pill" class="branch-pill muted"></span>
       <span id="branch-dirty" class="dirty-pill" hidden></span>
     </div>
+    <div class="agent-row">
+      <label class="agent-label" for="agent-select">${escapeHtml(messages.agentLabel)}</label>
+      <select id="agent-select" class="agent-select" aria-label="${escapeHtml(messages.agentLabel)}"></select>
+    </div>
     <div class="branch-actions">
       <button id="explain-branch" class="primary" type="button">${escapeHtml(messages.explainBranch)}</button>
       <button id="choose-base" type="button">${escapeHtml(messages.chooseBase)}</button>
@@ -285,8 +307,11 @@ export function html(messages: Messages = messagesFor("en")): string {
       <div class="generation-row">
         <span class="spinner" aria-hidden="true"></span>
         <span id="generation-stage" class="generation-stage"></span>
+        <span id="generation-elapsed" class="generation-elapsed muted"></span>
         <button id="cancel-generation" type="button">${escapeHtml(messages.cancel)}</button>
       </div>
+      <div id="generation-meta" class="generation-meta muted" hidden></div>
+      <ul id="generation-log" class="generation-log" hidden></ul>
     </div>
     <div id="generation-error" class="notice error" hidden></div>
   </section>
@@ -487,10 +512,18 @@ function styles(): string {
     .branch-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; font-size: .82em; }
     .branch-pill { font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
     .dirty-pill { font-size: .85em; padding: 1px 6px; border-radius: 8px; color: var(--vscode-editorWarning-foreground); border: 1px solid currentColor; white-space: nowrap; }
+    .agent-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: .82em; }
+    .agent-label { color: var(--vscode-descriptionForeground); white-space: nowrap; }
+    .agent-select { flex: 1; min-width: 0; font-size: 1em; padding: 2px 6px; }
     .branch-actions { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
     .generation-box { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
     .generation-row { display: flex; align-items: center; gap: 8px; font-size: .85em; }
-    .generation-stage { flex: 1; }
+    .generation-stage { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .generation-elapsed { font-size: .88em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .generation-meta { font-size: .76em; margin-top: 4px; font-family: var(--vscode-editor-font-family); }
+    .generation-log { list-style: none; margin: 5px 0 0; padding: 0; font-size: .76em; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); }
+    .generation-log li { padding: 1px 0; overflow-wrap: anywhere; }
+    .generation-log li.current { color: var(--vscode-foreground); }
     .spinner {
       width: 10px; height: 10px; border-radius: 50%;
       border: 2px solid var(--vscode-progressBar-background, var(--vscode-textLink-foreground));
@@ -748,11 +781,15 @@ function script(): string {
     let state;
     let draftByTarget = {};
     let jumpedToCitation = false;
+    let elapsedTimer = null;
 
     const send = (type, extra) => vscodeApi.postMessage(Object.assign({ type: type }, extra || {}));
     byId('explain-branch').addEventListener('click', () => send('explainBranch'));
     byId('choose-base').addEventListener('click', () => send('explainBranchWithBase'));
     byId('cancel-generation').addEventListener('click', () => send('cancelGeneration'));
+    byId('agent-select').addEventListener('change', (event) => {
+      send('setPreferredAgent', { agent: event.target.value });
+    });
     byId('tab-overview').addEventListener('click', () => send('showOverview'));
     byId('tab-step').addEventListener('click', () => send('startReading'));
     byId('start-reading').addEventListener('click', () => send('startReading'));
@@ -963,14 +1000,98 @@ function script(): string {
       }
       byId('explain-branch').disabled = Boolean(gen.running) || !info.isGitRepo;
       byId('choose-base').disabled = Boolean(gen.running) || !info.isGitRepo;
+      renderAgentSelector(Boolean(gen.running));
       byId('generation-box').hidden = !gen.running;
       if (gen.running) {
-        const agentTag = gen.agent ? (' [' + gen.agent + ']') : '';
-        text('generation-stage', (gen.stage || MESSAGES.generatingTitle) + agentTag);
+        text('generation-stage', gen.stage || MESSAGES.generatingTitle);
+        text('generation-elapsed', formatElapsed(gen.startedAt));
+        const metaParts = [];
+        if (gen.agent) metaParts.push(agentLabel(gen.agent));
+        if (gen.filesRead > 0) metaParts.push(format(MESSAGES.generatingMetaFiles, gen.filesRead));
+        if (gen.turns > 0) metaParts.push(format(MESSAGES.generatingMetaTurns, gen.turns));
+        const metaEl = byId('generation-meta');
+        metaEl.hidden = metaParts.length === 0;
+        metaEl.textContent = metaParts.join(' \u00b7 ');
+        const logEl = byId('generation-log');
+        const events = gen.recentEvents || [];
+        logEl.hidden = events.length === 0;
+        logEl.replaceChildren.apply(logEl, events.map((entry, idx) => {
+          const li = document.createElement('li');
+          const isLast = idx === events.length - 1;
+          li.className = isLast ? 'current' : '';
+          li.textContent = (isLast ? '\u25b8 ' : '\u2713 ') + entry;
+          return li;
+        }));
       }
+      syncElapsedTimer();
       const errBox = byId('generation-error');
       errBox.hidden = !gen.error;
       if (gen.error) errBox.textContent = gen.error;
+    }
+
+    function agentLabel(id) {
+      const match = (state.availableAgents || []).filter((entry) => entry.id === id)[0];
+      return match ? match.label : id;
+    }
+
+    function formatElapsed(startedAt) {
+      if (!startedAt) return '';
+      const totalSeconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      const minutes = Math.floor(totalSeconds / 60);
+      const seconds = totalSeconds % 60;
+      return minutes + ':' + (seconds < 10 ? '0' : '') + seconds;
+    }
+
+    function syncElapsedTimer() {
+      const active = Boolean(
+        (state && state.generation && state.generation.running) ||
+        (state && state.ask && state.ask.running)
+      );
+      if (active && !elapsedTimer) {
+        elapsedTimer = setInterval(updateElapsedLabels, 1000);
+      } else if (!active && elapsedTimer) {
+        clearInterval(elapsedTimer);
+        elapsedTimer = null;
+      }
+    }
+
+    function updateElapsedLabels() {
+      if (!state) return;
+      if (state.generation && state.generation.running) {
+        text('generation-elapsed', formatElapsed(state.generation.startedAt));
+      }
+      if (state.ask && state.ask.running) {
+        const qaTime = document.querySelector('.qa-elapsed');
+        if (qaTime) qaTime.textContent = formatElapsed(state.ask.startedAt);
+      }
+    }
+
+    function renderAgentSelector(disabled) {
+      const select = byId('agent-select');
+      const available = state.availableAgents || [];
+      const preferred = state.preferredAgent || 'auto';
+      const options = [];
+      const autoOpt = document.createElement('option');
+      autoOpt.value = 'auto';
+      autoOpt.textContent = available.length > 0
+        ? format(MESSAGES.agentAuto, available[0].label)
+        : MESSAGES.agentAutoNone;
+      options.push(autoOpt);
+      available.forEach((entry) => {
+        const opt = document.createElement('option');
+        opt.value = entry.id;
+        opt.textContent = entry.label;
+        options.push(opt);
+      });
+      if (preferred !== 'auto' && !available.some((entry) => entry.id === preferred)) {
+        const missingOpt = document.createElement('option');
+        missingOpt.value = preferred;
+        missingOpt.textContent = format(MESSAGES.agentMissingSuffix, preferred);
+        options.push(missingOpt);
+      }
+      select.replaceChildren.apply(select, options);
+      select.value = preferred;
+      select.disabled = disabled;
     }
 
     function renderOverviewPanel() {
@@ -1372,7 +1493,11 @@ function script(): string {
         const sp = document.createElement('span');
         sp.className = 'spinner';
         const lbl = document.createElement('span');
-        lbl.textContent = MESSAGES.askThinking;
+        lbl.className = 'generation-stage';
+        lbl.textContent = ask.stage || MESSAGES.askThinking;
+        const elapsed = document.createElement('span');
+        elapsed.className = 'qa-elapsed generation-elapsed muted';
+        elapsed.textContent = formatElapsed(ask.startedAt);
         const cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'mini-btn';
@@ -1380,6 +1505,7 @@ function script(): string {
         cancelBtn.addEventListener('click', () => send('cancelAsk'));
         status.appendChild(sp);
         status.appendChild(lbl);
+        status.appendChild(elapsed);
         status.appendChild(cancelBtn);
         wrapper.appendChild(status);
       }

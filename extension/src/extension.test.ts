@@ -80,6 +80,8 @@ function emptyState(overrides: Partial<ViewState> = {}): ViewState {
     uncoveredFiles: [],
     excludedChanges: [],
     branchInfo: EMPTY_BRANCH_INFO,
+    preferredAgent: "auto",
+    availableAgents: [],
     generation: { running: false },
     ask: { running: false },
     threads: {},
@@ -120,6 +122,9 @@ describe("activate", () => {
     await vi.waitFor(async () => {
       expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({ trigger: "auto" });
     });
+
+    mockState.configuration.set("agentCodeWalk.preferredAgent", "antigravity");
+    fireConfigurationChange("agentCodeWalk.preferredAgent");
   });
 
   it("ignores a change to an unrelated setting", async () => {

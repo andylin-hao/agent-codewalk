@@ -5,8 +5,11 @@ import path from "node:path";
 import * as vscode from "vscode";
 
 import {
+  agentDisplayName,
+  listInstalledLocalAgents,
   runBranchWalkthrough,
   runFollowUpQuestion,
+  type AgentProgressUpdate,
   type AgentRunResult,
   type BranchPromptOptions,
   type QuestionPromptOptions,
@@ -82,18 +85,23 @@ export interface AskSelectionContext {
 
 export interface PlayerDependencies {
   readonly inspectBranch?: (workspaceRoot: string) => Promise<BranchInfo>;
+  readonly listAgents?: () => Promise<readonly LocalCliAgent[]>;
   readonly runBranch?: (
     workspaceRoot: string,
     options: Omit<BranchPromptOptions, "agent"> & { readonly preferredAgent: PreferredAgent },
     callbacks: {
       readonly signal: AbortSignal;
       readonly onAgentSelected: (agent: LocalCliAgent) => void;
+      readonly onProgress: (update: AgentProgressUpdate) => void;
     },
   ) => Promise<AgentRunResult>;
   readonly runQuestion?: (
     workspaceRoot: string,
     options: QuestionPromptOptions & { readonly preferredAgent: PreferredAgent },
-    callbacks: { readonly signal: AbortSignal },
+    callbacks: {
+      readonly signal: AbortSignal;
+      readonly onProgress: (update: AgentProgressUpdate) => void;
+    },
   ) => Promise<AgentRunResult>;
 }
 
@@ -118,6 +126,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
   private known = new Set<string>();
   private started = false;
   private branchInfo: BranchInfo = EMPTY_BRANCH_INFO;
+  private availableAgents: readonly LocalCliAgent[] = [];
   private generation: GenerationStatus = { running: false };
   private generationController: AbortController | undefined;
   private ask: AskStatus = { running: false };
@@ -152,6 +161,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.refreshTimer = setInterval(() => void this.refresh(), interval);
     this.watcher = this.store.watch(() => void this.refresh());
     void this.refreshBranchInfo();
+    void this.refreshAvailableAgents();
     // Emit once after the first load even when nothing was published, so that the
     // status bar and the `hasSession` context key start from a known state.
     void this.refresh().then(() => {
@@ -170,6 +180,22 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.branchInfo = await inspect(root);
     this.emit();
     return this.branchInfo;
+  }
+
+  /** Refreshes the locally installed agent CLIs shown in the sidebar selector. */
+  public async refreshAvailableAgents(): Promise<readonly LocalCliAgent[]> {
+    const list = this.deps.listAgents ?? listInstalledLocalAgents;
+    this.availableAgents = await list();
+    this.emit();
+    return this.availableAgents;
+  }
+
+  /** Persists the user's preferred local agent CLI and updates the sidebar immediately. */
+  public async setPreferredAgent(agent: PreferredAgent): Promise<void> {
+    await vscode.workspace
+      .getConfiguration("agentCodeWalk")
+      .update("preferredAgent", agent, vscode.ConfigurationTarget.Global);
+    this.emit();
   }
 
   public async refresh(): Promise<void> {
@@ -502,6 +528,9 @@ export class WalkthroughPlayer implements vscode.Disposable {
       stage: messagesFor(language).generatingTitle,
       ...(baseRef === undefined ? {} : { baseRef }),
       startedAt: Date.now(),
+      filesRead: 0,
+      turns: 0,
+      recentEvents: [],
     };
     this.emit();
 
@@ -523,7 +552,31 @@ export class WalkthroughPlayer implements vscode.Disposable {
         {
           signal: controller.signal,
           onAgentSelected: (agent) => {
-            this.generation = { ...this.generation, agent };
+            const label = agentDisplayName(agent);
+            const stage = language.toLowerCase().startsWith("zh")
+              ? `正在启动 ${label}…`
+              : `Starting ${label}…`;
+            this.output.info(`Branch walkthrough using ${label}`);
+            this.generation = { ...this.generation, agent, stage };
+            this.emit();
+          },
+          onProgress: (update) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+            const prior = this.generation.recentEvents ?? [];
+            const recentEvents =
+              update.detail !== undefined && prior.at(-1) !== update.detail
+                ? [...prior.slice(-4), update.detail]
+                : prior;
+            this.output.info(`Branch walkthrough: ${update.stage}`);
+            this.generation = {
+              ...this.generation,
+              stage: update.stage,
+              filesRead: update.filesRead,
+              turns: update.turns,
+              recentEvents,
+            };
             this.emit();
           },
         },
@@ -611,7 +664,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.askController = controller;
     this.pendingAskTargetId = undefined;
     this.pendingAskPrefill = undefined;
-    this.ask = { targetId, running: true };
+    this.ask = { targetId, running: true, startedAt: Date.now() };
     this.emit();
 
     const codeSnippet =
@@ -646,7 +699,16 @@ export class WalkthroughPlayer implements vscode.Disposable {
           language: vscode.env.language,
           preferredAgent: configuredPreferredAgent(),
         },
-        { signal: controller.signal },
+        {
+          signal: controller.signal,
+          onProgress: (update) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+            this.ask = { ...this.ask, stage: update.stage };
+            this.emit();
+          },
+        },
       );
       const reply = response.text.trim();
       if (reply.length > 0) {
@@ -817,6 +879,11 @@ export class WalkthroughPlayer implements vscode.Disposable {
       uncoveredFiles: groupUncoveredFiles(walkthrough?.uncoveredHunks ?? []),
       excludedChanges: walkthrough?.excludedChanges ?? [],
       branchInfo: this.branchInfo,
+      preferredAgent: configuredPreferredAgent(),
+      availableAgents: this.availableAgents.map((id) => ({
+        id,
+        label: agentDisplayName(id),
+      })),
       generation: this.generation,
       ask: this.ask,
       threads: this.threads.targets,

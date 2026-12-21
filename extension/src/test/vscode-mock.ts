@@ -165,6 +165,7 @@ export const TextEditorRevealType = {
 export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 } as const;
 export const StatusBarAlignment = { Left: 1, Right: 2 } as const;
 export const ViewColumn = { Active: -1, Beside: -2, One: 1 } as const;
+export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 } as const;
 
 export interface MockTextLine {
   readonly text: string;
@@ -316,6 +317,10 @@ export const workspace = {
       get<T>(key: string, fallback: T): T {
         const stored = mockState.configuration.get(`${section}.${key}`);
         return stored === undefined ? fallback : (stored as T);
+      },
+      update(key: string, value: unknown): Promise<void> {
+        mockState.configuration.set(`${section}.${key}`, value);
+        return Promise.resolve();
       },
     };
   },

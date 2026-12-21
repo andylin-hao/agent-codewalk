@@ -138,9 +138,10 @@ Work with your agent normally; you do not need a special prompt.
 
 Click **Explain current branch** in the Agent CodeWalk sidebar or Source Control toolbar
 (or run **Agent CodeWalk: Explain Branch Diff (Choose Base)...** to pick a base ref and
-narrative style). The extension invokes your locally installed Claude Code, Codex,
-OpenCode, or Antigravity CLI in read-only mode to inspect `merge-base(baseRef, HEAD)` and publish a pure
-core-narrative walkthrough:
+narrative style). Use the **Agent** dropdown right above the button to see which local CLI
+will run and switch between installed Claude Code, Codex, OpenCode, and Antigravity CLIs
+at any time. The extension invokes the selected CLI in read-only mode to inspect
+`merge-base(baseRef, HEAD)` and publish a pure core-narrative walkthrough:
 
 - Opens on an **Overview** page with the problem statement, overall design, key takeaways,
   and a clickable architecture diagram.

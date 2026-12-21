@@ -4,6 +4,23 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.2
+
+### Sidebar agent switcher, live progress, and faster Antigravity runs
+
+- Add a quick **Agent** selector dropdown in the sidebar branch toolbar showing which
+  local CLI auto-detection will pick and letting you switch among installed CLIs
+  (`Claude Code`, `Codex`, `OpenCode`, `Antigravity`) without opening Settings.
+- Fix Google Antigravity (`agy`) timeouts during branch walkthrough generation by replacing
+  `--mode plan` (which triggered `/plan` multi-turn overhead) with session-scoped read-only
+  permission rules (`deny: write_file(*), command(*)` + `allow: mcp(agent-codewalk/*)`),
+  passing `--effort medium`/`low`, compacting MCP JSON responses in the Rust companion,
+  and raising the branch generation timeout to 10 minutes.
+- Stream live NDJSON progress from Antigravity (`--output-format stream-json`), Claude
+  Code (`--verbose --output-format stream-json`), and Codex (`--json`) into the sidebar
+  with a live elapsed timer, current tool/file stage, files-read and turn counters, and a
+  recent milestone log for both branch walkthroughs and follow-up Q&A.
+
 ## 0.9.1
 
 ### Google Antigravity (`agy`) integration
@@ -16,8 +33,7 @@ GitHub Releases.
   `~/.gemini/config/skills/agent-codewalk/`, and removes only owned entries on uninstall.
 - **Diagnose Installation** and `scripts/verify-agent-install.mjs` now probe `agy mcp list`
   to confirm Antigravity actually loads the companion.
-- Add `antigravity` to `agentCodeWalk.preferredAgent` and auto-detection, invoking `agy`
-  in read-only plan mode with session-scoped MCP permissions for branch walkthroughs.
+- Add `antigravity` to `agentCodeWalk.preferredAgent` and auto-detection.
 - Extend `walkthrough-v1.schema.json`, the Rust companion, and the extension validator with
   `agent.kind: "antigravity"`.
 

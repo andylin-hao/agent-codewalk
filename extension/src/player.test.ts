@@ -906,8 +906,21 @@ describe("WalkthroughPlayer", () => {
             baseCandidates: ["main", "HEAD"],
             dirtyFileCount: 0,
           }),
+        listAgents: () => Promise.resolve(["claude-code", "antigravity"]),
         runBranch: async (_root, _opts, callbacks) => {
           callbacks.onAgentSelected("claude-code");
+          callbacks.onProgress({
+            stage: "Inspecting branch diff…",
+            detail: "inspect_branch_diff",
+            filesRead: 0,
+            turns: 1,
+          });
+          callbacks.onProgress({
+            stage: "Reading src/lib.rs…",
+            detail: "Read src/lib.rs",
+            filesRead: 1,
+            turns: 1,
+          });
           const created = buildWalkthrough(
             workspace.workspaceRoot,
             [
@@ -925,13 +938,29 @@ describe("WalkthroughPlayer", () => {
           await writeSession(workspace.dataDirectory, workspace.workspaceRoot, created);
           return { agent: "claude-code", text: "Published." };
         },
-        runQuestion: () =>
-          Promise.resolve({
+        runQuestion: (_root, _opts, callbacks) => {
+          callbacks.onProgress({
+            stage: "Reading src/main.rs…",
+            detail: "Read src/main.rs",
+            filesRead: 1,
+            turns: 1,
+          });
+          return Promise.resolve({
             agent: "claude-code",
             text: "See src/main.rs:2 for the caller.",
-          }),
+          });
+        },
       },
     );
+
+    await customPlayer.refreshAvailableAgents();
+    expect(customPlayer.getState().availableAgents).toEqual([
+      { id: "claude-code", label: "Claude Code" },
+      { id: "antigravity", label: "Antigravity" },
+    ]);
+    await customPlayer.setPreferredAgent("antigravity");
+    expect(customPlayer.getState().preferredAgent).toBe("antigravity");
+    expect(mockState.configuration.get("agentCodeWalk.preferredAgent")).toBe("antigravity");
 
     await customPlayer.explainCurrentBranch({ baseRef: "main" });
     expect(customPlayer.getState().activeSessionId).toBe("generated-branch");

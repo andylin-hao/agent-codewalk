@@ -9,11 +9,14 @@ import {
   buildBranchWalkthroughPrompt,
   buildCliInvocation,
   buildQuestionPrompt,
+  createAgentStreamTracker,
   defaultCliExecutor,
   defaultExecutableExists,
   detectLocalAgent,
+  listInstalledLocalAgents,
   runBranchWalkthrough,
   runFollowUpQuestion,
+  type AgentProgressUpdate,
   type CliExecutionInput,
 } from "./agent-runner.js";
 import { buildStep, buildWalkthrough } from "./test/fixtures.js";
@@ -40,6 +43,14 @@ describe("detectLocalAgent", () => {
     expect(await detectLocalAgent("auto", () => Promise.resolve(false))).toBeUndefined();
   });
 
+  it("lists every installed local CLI in auto-detection order", async () => {
+    const installed = new Set(["agy", "codex"]);
+    expect(
+      await listInstalledLocalAgents((name) => Promise.resolve(installed.has(name))),
+    ).toEqual(["codex", "antigravity"]);
+    expect(await listInstalledLocalAgents(() => Promise.resolve(false))).toEqual([]);
+  });
+
   it("formats display names for every supported CLI", () => {
     expect(agentDisplayName("claude-code")).toBe("Claude Code");
     expect(agentDisplayName("codex")).toBe("Codex");
@@ -53,6 +64,8 @@ describe("buildCliInvocation", () => {
     const claudeBranch = buildCliInvocation("claude-code", "/repo", "walkthrough", "hi");
     expect(claudeBranch.command).toBe("claude");
     expect(claudeBranch.args).toContain("-p");
+    expect(claudeBranch.args).toContain("--verbose");
+    expect(claudeBranch.args).toContain("stream-json");
     expect(claudeBranch.args).toContain("dontAsk");
     expect(claudeBranch.args.join(" ")).toContain("publish_branch_walkthrough");
     expect(claudeBranch.stdinText).toBe("hi");
@@ -62,6 +75,7 @@ describe("buildCliInvocation", () => {
 
     const codexQa = buildCliInvocation("codex", "/repo", "question", "why?", "/tmp/out.txt");
     expect(codexQa.command).toBe("codex");
+    expect(codexQa.args).toContain("--json");
     expect(codexQa.args).toContain("read-only");
     expect(codexQa.args).toContain("--ephemeral");
     expect(codexQa.args).toContain("/tmp/out.txt");
@@ -74,11 +88,11 @@ describe("buildCliInvocation", () => {
     expect(agyBranch.command).toBe("agy");
     expect(agyBranch.args).toEqual([
       "--output-format",
-      "text",
-      "--mode",
-      "plan",
+      "stream-json",
+      "--effort",
+      "medium",
       "--settings",
-      '{"permissions":{"allow":["mcp(agent-codewalk/*)"]}}',
+      '{"permissions":{"allow":["mcp(agent-codewalk/*)"],"deny":["write_file(*)","command(*)"]}}',
       "-p",
       "walk branch",
     ]);
@@ -86,7 +100,172 @@ describe("buildCliInvocation", () => {
 
     const agyQa = buildCliInvocation("antigravity", "/repo", "question", "why?");
     expect(agyQa.command).toBe("agy");
-    expect(agyQa.args).toEqual(["--output-format", "text", "--mode", "plan", "-p", "why?"]);
+    expect(agyQa.args).toEqual([
+      "--output-format",
+      "stream-json",
+      "--effort",
+      "low",
+      "--settings",
+      '{"permissions":{"deny":["write_file(*)","command(*)"]}}',
+      "-p",
+      "why?",
+    ]);
+  });
+});
+
+describe("createAgentStreamTracker", () => {
+  it("parses Antigravity stream-json events, file reads, turns, results, and errors", () => {
+    const updates: AgentProgressUpdate[] = [];
+    const tracker = createAgentStreamTracker("antigravity", "/repo", "zh-cn", (u) =>
+      updates.push(u),
+    );
+    const lines = [
+      "non-json noise",
+      "{invalid json",
+      JSON.stringify({ event: "init" }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "call_mcp_tool",
+          tool_info: { parameters: { ServerName: "agent-codewalk", ToolName: "inspect_branch_diff" } },
+        },
+      }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "read_file",
+          tool_info: { parameters: { Path: "/repo/src/player.ts" } },
+        },
+      }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "read_file",
+          tool_info: { parameters: { Path: "/root/.gemini/antigravity-cli/mcp/schema.json" } },
+        },
+      }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: { state: "ACTIVE", step_type: "tool", tool_name: "grep_search" },
+      }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: { state: "DONE", step_type: "agent_response" },
+      }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "call_mcp_tool",
+          tool_info: {
+            parameters: { ServerName: "agent-codewalk", ToolName: "publish_branch_walkthrough" },
+          },
+        },
+      }),
+      JSON.stringify({
+        event: "result",
+        result: { status: "SUCCESS", response: "Published cleanly.\n" },
+      }),
+    ];
+    // Split mid-line to exercise buffering across chunks.
+    const joined = lines.join("\n");
+    tracker.push(joined.slice(0, 120));
+    tracker.push(joined.slice(120));
+    tracker.flush();
+
+    expect(updates.map((u) => u.stage)).toEqual([
+      "已连接 Antigravity，正在开始分析…",
+      "正在获取分支 Diff（inspect_branch_diff）…",
+      "正在阅读 src/player.ts…",
+      "正在加载工具定义…",
+      "正在检索代码上下文…",
+      "正在分析设计与代码脉络（第 1 轮）…",
+      "正在发布分支讲解（publish_branch_walkthrough）…",
+    ]);
+    expect(updates.at(-1)?.filesRead).toBe(1);
+    expect(updates.at(-1)?.turns).toBe(1);
+    expect(tracker.finalText()).toBe("Published cleanly.\n");
+    expect(tracker.error()).toBeUndefined();
+
+    const errTracker = createAgentStreamTracker("antigravity", "/repo", "en");
+    errTracker.push(
+      `${JSON.stringify({ event: "result", result: { status: "ERROR", error: "print timeout" } })}\n`,
+    );
+    expect(errTracker.error()).toBe("print timeout");
+  });
+
+  it("parses Claude Code and Codex streaming JSON events", () => {
+    const claudeUpdates: AgentProgressUpdate[] = [];
+    const claude = createAgentStreamTracker("claude-code", "/repo", "en", (u) =>
+      claudeUpdates.push(u),
+    );
+    claude.push(
+      [
+        JSON.stringify({ type: "system", subtype: "init" }),
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", name: "Read", input: { file_path: "src/app.ts" } },
+              { type: "tool_use", name: "mcp__agent-codewalk__publish_explanation", input: {} },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          message: { content: [{ type: "text", text: "Thinking…" }] },
+        }),
+        JSON.stringify({ type: "result", result: "Answer from Claude", is_error: false }),
+      ].join("\n"),
+    );
+    claude.flush();
+    expect(claudeUpdates.map((u) => u.stage)).toEqual([
+      "Connected to Claude Code…",
+      "Reading src/app.ts…",
+      "Publishing code explanation…",
+      "Analyzing design & code narrative (turn 1)…",
+    ]);
+    expect(claude.finalText()).toBe("Answer from Claude");
+
+    const claudeErr = createAgentStreamTracker("claude-code", "/repo", "en");
+    claudeErr.push(
+      JSON.stringify({ type: "result", is_error: true, errors: ["session expired"] }),
+    );
+    claudeErr.flush();
+    expect(claudeErr.error()).toBe("session expired");
+
+    const codexUpdates: AgentProgressUpdate[] = [];
+    const codex = createAgentStreamTracker("codex", "/repo", "en", (u) => codexUpdates.push(u));
+    codex.push(
+      [
+        JSON.stringify({ type: "thread.started" }),
+        JSON.stringify({
+          type: "item.started",
+          item: { type: "mcp_tool_call", tool: "inspect_branch_diff" },
+        }),
+        JSON.stringify({ type: "item.started", item: { type: "command_execution" } }),
+        JSON.stringify({ type: "item.completed", item: { type: "reasoning" } }),
+        JSON.stringify({
+          type: "item.completed",
+          item: { type: "agent_message", text: "Codex final reply" },
+        }),
+      ].join("\n"),
+    );
+    codex.flush();
+    expect(codexUpdates.map((u) => u.stage)).toEqual([
+      "Connected to Codex…",
+      "Inspecting branch diff (inspect_branch_diff)…",
+      "Inspecting repository…",
+      "Analyzing design & code narrative (turn 1)…",
+    ]);
+    expect(codex.finalText()).toBe("Codex final reply");
   });
 });
 
@@ -232,6 +411,57 @@ describe("runBranchWalkthrough & runFollowUpQuestion", () => {
         },
       ),
     ).rejects.toThrow(/Claude Code exited with an error: auth required/u);
+
+    const progress: AgentProgressUpdate[] = [];
+    const agyResult = await runFollowUpQuestion(
+      "/repo",
+      {
+        walkthrough,
+        breadcrumbs: [],
+        history: [],
+        question: "Why?",
+        language: "en",
+        preferredAgent: "antigravity",
+      },
+      {
+        checkExists: (name) => Promise.resolve(name === "agy"),
+        onProgress: (update) => progress.push(update),
+        execute: (input) => {
+          input.onOutput?.(`${JSON.stringify({ event: "init" })}\n`);
+          const resLine = `${JSON.stringify({
+            event: "result",
+            result: { status: "SUCCESS", response: "Clean Antigravity answer." },
+          })}\n`;
+          input.onOutput?.(resLine);
+          return Promise.resolve({ exitCode: 0, stdout: resLine, stderr: "" });
+        },
+      },
+    );
+    expect(agyResult).toEqual({ agent: "antigravity", text: "Clean Antigravity answer." });
+    expect(progress[0]?.stage).toContain("Connected to Antigravity");
+
+    await expect(
+      runFollowUpQuestion(
+        "/repo",
+        {
+          walkthrough,
+          breadcrumbs: [],
+          history: [],
+          question: "Why?",
+          language: "en",
+          preferredAgent: "antigravity",
+        },
+        {
+          checkExists: (name) => Promise.resolve(name === "agy"),
+          execute: () =>
+            Promise.resolve({
+              exitCode: 0,
+              stdout: `${JSON.stringify({ event: "result", result: { status: "ERROR", error: "quota exceeded" } })}\n`,
+              stderr: "",
+            }),
+        },
+      ),
+    ).rejects.toThrow(/Antigravity exited with an error: quota exceeded/u);
   });
 
   it("executes real child processes, streams stdout, and supports cancellation", async () => {

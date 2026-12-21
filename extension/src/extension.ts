@@ -38,6 +38,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (event.affectsConfiguration("agentCodeWalk.trigger")) {
         void writeCompanionTrigger(output, configuredTrigger());
       }
+      if (event.affectsConfiguration("agentCodeWalk.preferredAgent")) {
+        void player.refreshAvailableAgents();
+      }
     }),
     output,
     player,

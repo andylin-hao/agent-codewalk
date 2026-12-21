@@ -77,6 +77,16 @@ describe("parseMessage", () => {
     expect(parseMessage({ type: "setMode", mode })).toEqual({ type: "setMode", mode });
   });
 
+  it.each([["auto"], ["claude-code"], ["codex"], ["opencode"], ["antigravity"]])(
+    "accepts preferred agent %s",
+    (agent) => {
+      expect(parseMessage({ type: "setPreferredAgent", agent })).toEqual({
+        type: "setPreferredAgent",
+        agent,
+      });
+    },
+  );
+
   it.each([
     ["a string", "next"],
     ["null", null],
@@ -94,6 +104,7 @@ describe("parseMessage", () => {
     ["an unsupported view", { type: "setMode", mode: "random" }],
     ["the retired flow view", { type: "setMode", mode: "flow" }],
     ["a toggle without an identifier", { type: "toggleStep" }],
+    ["an unsupported preferred agent", { type: "setPreferredAgent", agent: "gemini" }],
   ])("rejects %s", (_name, value) => {
     expect(() => parseMessage(value)).toThrow(/Unsupported Agent CodeWalk webview message/u);
   });
@@ -175,11 +186,13 @@ function createPlayerStub(): {
     previous: () => record("previous"),
     refresh: () => record("refresh"),
     refreshBranchInfo: () => record("refreshBranchInfo"),
+    refreshAvailableAgents: () => record("refreshAvailableAgents"),
     select: (id: string) => record(`select:${id}`),
     selectStep: (id: string) => record(`selectStep:${id}`),
     toggleStep: (id: string) => record(`toggleStep:${id}`),
     activateStep: (id: string) => record(`activateStep:${id}`),
     setMode: (mode: string) => record(`setMode:${mode}`),
+    setPreferredAgent: (agent: string) => record(`setPreferredAgent:${agent}`),
     showDiff: () => record("showDiff"),
     showOverview: () => record("showOverview"),
     startReading: () => record("startReading"),
@@ -257,7 +270,7 @@ describe("WalkthroughViewProvider", () => {
   it.each([
     [{ type: "next" }, ["next"]],
     [{ type: "previous" }, ["previous"]],
-    [{ type: "refresh" }, ["refresh", "refreshBranchInfo"]],
+    [{ type: "refresh" }, ["refresh", "refreshBranchInfo", "refreshAvailableAgents"]],
     [{ type: "showDiff" }, ["showDiff"]],
     [{ type: "showOverview" }, ["showOverview"]],
     [{ type: "startReading" }, ["startReading"]],
@@ -270,6 +283,7 @@ describe("WalkthroughViewProvider", () => {
     [{ type: "toggleStep", stepId: "step" }, ["toggleStep:step"]],
     [{ type: "activateStep", stepId: "step" }, ["activateStep:step"]],
     [{ type: "setMode", mode: "graph" }, ["setMode:graph"]],
+    [{ type: "setPreferredAgent", agent: "antigravity" }, ["setPreferredAgent:antigravity"]],
     [{ type: "openFile", path: "src/a.ts", startLine: 5 }, ["openFile:src/a.ts:5"]],
     [{ type: "ask", targetId: "s1", question: "Why?" }, ["ask:s1:Why?"]],
     [{ type: "togglePin", targetId: "s1", messageId: "m1" }, ["pin:s1:m1"]],
@@ -329,9 +343,13 @@ describe("html", () => {
     const page = html();
     for (const id of [
       "branch-bar",
+      "agent-select",
       "explain-branch",
       "choose-base",
       "generation-box",
+      "generation-elapsed",
+      "generation-meta",
+      "generation-log",
       "empty",
       "content",
       "title",

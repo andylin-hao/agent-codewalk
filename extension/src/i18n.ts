@@ -12,7 +12,13 @@ export interface Messages {
   readonly setupPrimary: string;
   readonly explainBranch: string;
   readonly chooseBase: string;
+  readonly agentLabel: string;
+  readonly agentAuto: string;
+  readonly agentAutoNone: string;
+  readonly agentMissingSuffix: string;
   readonly generatingTitle: string;
+  readonly generatingMetaFiles: string;
+  readonly generatingMetaTurns: string;
   readonly cancel: string;
   readonly reload: string;
   readonly progressLabel: string;
@@ -96,7 +102,13 @@ const english: Messages = {
   setupPrimary: "Set up agent integrations",
   explainBranch: "Explain current branch",
   chooseBase: "Choose base…",
+  agentLabel: "Agent",
+  agentAuto: "Auto ({0})",
+  agentAutoNone: "Auto (none found)",
+  agentMissingSuffix: "{0} (not found)",
   generatingTitle: "Analyzing branch diff and writing walkthrough…",
+  generatingMetaFiles: "{0} file(s) read",
+  generatingMetaTurns: "turn {0}",
   cancel: "Cancel",
   reload: "Reload published walkthroughs",
   progressLabel: "Progress",
@@ -205,7 +217,13 @@ const simplifiedChinese: Messages = {
   setupPrimary: "配置 Agent 集成",
   explainBranch: "讲解当前分支",
   chooseBase: "切换基线…",
+  agentLabel: "Agent",
+  agentAuto: "自动（{0}）",
+  agentAutoNone: "自动（未检测到）",
+  agentMissingSuffix: "{0}（未检测到）",
   generatingTitle: "正在分析分支 Diff 并生成脉络讲解…",
+  generatingMetaFiles: "已读 {0} 个文件",
+  generatingMetaTurns: "第 {0} 轮",
   cancel: "取消",
   reload: "重新加载已发布的讲解",
   progressLabel: "进度",

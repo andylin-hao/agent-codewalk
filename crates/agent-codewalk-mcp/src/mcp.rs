@@ -175,7 +175,7 @@ fn call_tool(service: &CodeWalkService, params: Value) -> Result<Value> {
             )));
         }
     };
-    let text = serde_json::to_string_pretty(&result)?;
+    let text = serde_json::to_string(&result)?;
     Ok(json!({
         "content": [{ "type": "text", "text": text }],
         "structuredContent": result,

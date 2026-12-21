@@ -13,8 +13,25 @@ import type {
   WalkthroughStep,
 } from "./types.js";
 
-const BRANCH_TIMEOUT_MILLISECONDS = 300_000;
+const BRANCH_TIMEOUT_MILLISECONDS = 600_000;
 const QUESTION_TIMEOUT_MILLISECONDS = 120_000;
+
+/** Structured live progress emitted while a local agent CLI is running. */
+export interface AgentProgressUpdate {
+  readonly stage: string;
+  readonly detail?: string;
+  readonly filesRead: number;
+  readonly turns: number;
+}
+
+/** Incremental NDJSON stream parser for live agent progress and clean final text extraction. */
+export interface AgentStreamTracker {
+  readonly push: (chunk: string) => void;
+  readonly flush: () => void;
+  readonly hasReceivedOutput: () => boolean;
+  readonly finalText: () => string | undefined;
+  readonly error: () => string | undefined;
+}
 
 export interface CliExecutionInput {
   readonly command: string;
@@ -105,6 +122,23 @@ export async function detectLocalAgent(
 }
 
 /**
+ * Lists every supported local agent CLI currently found on PATH, in auto-detection order.
+ *
+ * @param checkExists Injectable executable detector for tests.
+ */
+export async function listInstalledLocalAgents(
+  checkExists: ExecutableChecker = defaultExecutableExists,
+): Promise<LocalCliAgent[]> {
+  const installed: LocalCliAgent[] = [];
+  for (const candidate of AGENT_ORDER) {
+    if (await checkExists(EXECUTABLES[candidate])) {
+      installed.push(candidate);
+    }
+  }
+  return installed;
+}
+
+/**
  * Builds the non-interactive CLI invocation for either branch walkthrough generation or
  * strictly read-only follow-up Q&A.
  */
@@ -125,8 +159,9 @@ export function buildCliInvocation(
         command: "claude",
         args: [
           "-p",
+          "--verbose",
           "--output-format",
-          "text",
+          "stream-json",
           "--permission-mode",
           "dontAsk",
           "--allowedTools",
@@ -138,7 +173,7 @@ export function buildCliInvocation(
       };
     }
     case "codex": {
-      const args = ["exec", "-s", "read-only", "-C", workspaceRoot, "--color", "never"];
+      const args = ["exec", "--json", "-s", "read-only", "-C", workspaceRoot, "--color", "never"];
       if (mode === "question") {
         args.push("--ephemeral");
       }
@@ -158,17 +193,22 @@ export function buildCliInvocation(
         args: ["run", "--format", "default", prompt],
       };
     case "antigravity": {
-      const args = ["--output-format", "text", "--mode", "plan"];
-      if (mode === "walkthrough") {
-        args.push(
-          "--settings",
-          JSON.stringify({ permissions: { allow: ["mcp(agent-codewalk/*)"] } }),
-        );
-      }
-      args.push("-p", prompt);
+      const permissions =
+        mode === "walkthrough"
+          ? { allow: ["mcp(agent-codewalk/*)"], deny: ["write_file(*)", "command(*)"] }
+          : { deny: ["write_file(*)", "command(*)"] };
       return {
         command: "agy",
-        args,
+        args: [
+          "--output-format",
+          "stream-json",
+          "--effort",
+          mode === "walkthrough" ? "medium" : "low",
+          "--settings",
+          JSON.stringify({ permissions }),
+          "-p",
+          prompt,
+        ],
       };
     }
   }
@@ -211,6 +251,7 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
       "   - 顶层用 3~5 个概念章节（省略 `path`/`startLine`/`endLine`，设 `role: \"chapter\"`），按理解逻辑顺序串联整条主线。",
       "   - 每个章节下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context），讲清：做了什么、为什么这样设计、与本章总体逻辑的映射关系、交给下一步什么。",
       "   - **纯核心脉络模式**：跳过机械 import、锁文件、格式化、重复样板等低信息量 hunk，companion 会自动把其余改动列到折叠清单里。",
+      "   - **效率要求**：并行只读核心改动文件，无需逐个通读次要或未改动文件，理清主线后尽快调用 `publish_branch_walkthrough` 发布。",
       `   - 视角要求：${styleGuide}`,
       "   - 使用清晰流畅的简体中文和全角标点，标识符、路径与工具名保持原样。",
       "4. 发布成功后用一句话简短确认即可。",
@@ -232,6 +273,7 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
     "   - Organize the top level into 3-5 conceptual chapters (omit `path`, `startLine`, `endLine`, and set `role: \"chapter\"`).",
     "   - Under each chapter, include 1-4 focused core code steps (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context) explaining what changed, why, how it maps to the overall design, and what depends on it.",
     "   - Pure core-narrative mode: skip boilerplate imports, formatting, lockfiles, and mechanical glue; the companion lists remaining hunks separately automatically.",
+    "   - Stay fast: read key changed files in parallel, skip minor or unchanged files, and call `publish_branch_walkthrough` as soon as the core narrative is clear.",
     `   - Style focus: ${styleGuide}`,
     "   - Write clear, concise English.",
     "4. Once published, reply with a one-sentence confirmation.",
@@ -339,6 +381,7 @@ export async function runBranchWalkthrough(
     readonly execute?: CliExecutor;
     readonly signal?: AbortSignal;
     readonly onOutput?: (chunk: string) => void;
+    readonly onProgress?: (update: AgentProgressUpdate) => void;
     readonly onAgentSelected?: (agent: LocalCliAgent) => void;
   } = {},
 ): Promise<AgentRunResult> {
@@ -351,9 +394,11 @@ export async function runBranchWalkthrough(
   const execute = deps.execute ?? defaultCliExecutor;
   return executeWithAgent(agent, workspaceRoot, "walkthrough", prompt, {
     execute,
+    language: options.language,
     timeoutMs: BRANCH_TIMEOUT_MILLISECONDS,
     ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     ...(deps.onOutput === undefined ? {} : { onOutput: deps.onOutput }),
+    ...(deps.onProgress === undefined ? {} : { onProgress: deps.onProgress }),
   });
 }
 
@@ -366,6 +411,7 @@ export async function runFollowUpQuestion(
     readonly execute?: CliExecutor;
     readonly signal?: AbortSignal;
     readonly onOutput?: (chunk: string) => void;
+    readonly onProgress?: (update: AgentProgressUpdate) => void;
   } = {},
 ): Promise<AgentRunResult> {
   const agent = await detectLocalAgent(options.preferredAgent, deps.checkExists);
@@ -376,9 +422,11 @@ export async function runFollowUpQuestion(
   const execute = deps.execute ?? defaultCliExecutor;
   return executeWithAgent(agent, workspaceRoot, "question", prompt, {
     execute,
+    language: options.language,
     timeoutMs: QUESTION_TIMEOUT_MILLISECONDS,
     ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     ...(deps.onOutput === undefined ? {} : { onOutput: deps.onOutput }),
+    ...(deps.onProgress === undefined ? {} : { onProgress: deps.onProgress }),
   });
 }
 
@@ -389,9 +437,11 @@ async function executeWithAgent(
   prompt: string,
   options: {
     readonly execute: CliExecutor;
+    readonly language: string;
     readonly timeoutMs: number;
     readonly signal?: AbortSignal;
     readonly onOutput?: (chunk: string) => void;
+    readonly onProgress?: (update: AgentProgressUpdate) => void;
   },
 ): Promise<AgentRunResult> {
   const codexOutputFile =
@@ -399,6 +449,12 @@ async function executeWithAgent(
       ? path.join(os.tmpdir(), `agent-codewalk-answer-${randomUUID()}.txt`)
       : undefined;
   const invocation = buildCliInvocation(agent, workspaceRoot, mode, prompt, codexOutputFile);
+  const tracker = createAgentStreamTracker(
+    agent,
+    workspaceRoot,
+    options.language,
+    options.onProgress,
+  );
   try {
     const result = await options.execute({
       command: invocation.command,
@@ -407,13 +463,31 @@ async function executeWithAgent(
       ...(invocation.stdinText === undefined ? {} : { stdinText: invocation.stdinText }),
       timeoutMs: options.timeoutMs,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
-      ...(options.onOutput === undefined ? {} : { onOutput: options.onOutput }),
+      onOutput: (chunk) => {
+        tracker.push(chunk);
+        options.onOutput?.(chunk);
+      },
     });
+    if (!tracker.hasReceivedOutput() && result.stdout.length > 0) {
+      tracker.push(result.stdout);
+    }
+    tracker.flush();
     if (result.exitCode !== 0) {
-      const detail = result.stderr.trim() || result.stdout.trim() || `exit code ${String(result.exitCode)}`;
+      const parsedText = tracker.finalText()?.trim() ?? "";
+      const detail =
+        tracker.error() ??
+        (result.stderr.trim() ||
+          parsedText ||
+          result.stdout.trim() ||
+          `exit code ${String(result.exitCode)}`);
       throw new Error(`${agentDisplayName(agent)} exited with an error: ${detail}`);
     }
-    let text = result.stdout.trim();
+    const streamError = tracker.error();
+    const extracted = tracker.finalText()?.trim();
+    if (streamError !== undefined && (extracted === undefined || extracted.length === 0)) {
+      throw new Error(`${agentDisplayName(agent)} exited with an error: ${streamError}`);
+    }
+    let text = extracted ?? result.stdout.trim();
     if (codexOutputFile !== undefined) {
       const fileText = await readOptionalText(codexOutputFile);
       if (fileText !== undefined && fileText.trim().length > 0) {
@@ -426,6 +500,272 @@ async function executeWithAgent(
       await fs.rm(codexOutputFile, { force: true });
     }
   }
+}
+
+/**
+ * Parses streaming NDJSON events emitted by Antigravity, Claude Code, and Codex into
+ * human-readable progress milestones and extracts the clean final text response.
+ */
+export function createAgentStreamTracker(
+  agent: LocalCliAgent,
+  workspaceRoot: string,
+  language: string,
+  onProgress?: (update: AgentProgressUpdate) => void,
+): AgentStreamTracker {
+  const chinese = language.toLowerCase().startsWith("zh");
+  const normalizedRoot = `${path.resolve(workspaceRoot).replaceAll("\\", "/").replace(/\/+$/u, "")}/`;
+  const seenFiles = new Set<string>();
+  let buffer = "";
+  let received = false;
+  let turns = 0;
+  let resultText: string | undefined;
+  let resultError: string | undefined;
+
+  const emit = (stage: string, detail?: string): void => {
+    onProgress?.({
+      stage,
+      ...(detail === undefined ? {} : { detail }),
+      filesRead: seenFiles.size,
+      turns,
+    });
+  };
+
+  const toWorkspaceFile = (raw: unknown): string | undefined => {
+    if (typeof raw !== "string" || raw.trim().length === 0) {
+      return undefined;
+    }
+    const normalized = raw.replaceAll("\\", "/");
+    if (normalized.startsWith(normalizedRoot)) {
+      const rel = normalized.slice(normalizedRoot.length);
+      if (rel.length > 0) {
+        seenFiles.add(rel);
+        return rel;
+      }
+    }
+    if (!path.isAbsolute(raw) && !normalized.startsWith("..")) {
+      seenFiles.add(normalized);
+      return normalized;
+    }
+    return undefined;
+  };
+
+  const emitTool = (toolName: string, rawPath?: unknown): void => {
+    if (toolName.includes("inspect_branch_diff")) {
+      emit(
+        chinese
+          ? "正在获取分支 Diff（inspect_branch_diff）…"
+          : "Inspecting branch diff (inspect_branch_diff)…",
+        "inspect_branch_diff",
+      );
+      return;
+    }
+    if (toolName.includes("publish_branch_walkthrough")) {
+      emit(
+        chinese
+          ? "正在发布分支讲解（publish_branch_walkthrough）…"
+          : "Publishing branch walkthrough…",
+        "publish_branch_walkthrough",
+      );
+      return;
+    }
+    if (toolName.includes("publish_explanation")) {
+      emit(
+        chinese ? "正在发布代码讲解…" : "Publishing code explanation…",
+        "publish_explanation",
+      );
+      return;
+    }
+    if (toolName === "read_file" || toolName === "view_file" || toolName === "Read") {
+      const file = toWorkspaceFile(rawPath);
+      if (file !== undefined) {
+        emit(
+          chinese ? `正在阅读 ${file}…` : `Reading ${file}…`,
+          chinese ? `阅读 ${file}` : `Read ${file}`,
+        );
+      } else {
+        emit(chinese ? "正在加载工具定义…" : "Loading tool schema…");
+      }
+      return;
+    }
+    if (
+      toolName === "grep_search" ||
+      toolName === "find_by_name" ||
+      toolName === "list_dir" ||
+      toolName === "Grep" ||
+      toolName === "Glob"
+    ) {
+      emit(
+        chinese ? "正在检索代码上下文…" : "Searching codebase context…",
+        chinese ? "检索上下文" : "Search context",
+      );
+    }
+  };
+
+  const emitTurn = (): void => {
+    turns += 1;
+    emit(
+      chinese
+        ? `正在分析设计与代码脉络（第 ${String(turns)} 轮）…`
+        : `Analyzing design & code narrative (turn ${String(turns)})…`,
+    );
+  };
+
+  const handleLine = (rawLine: string): void => {
+    const line = rawLine.trim();
+    if (!line.startsWith("{")) {
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const obj = asRecord(parsed);
+    if (obj === undefined) {
+      return;
+    }
+    if (agent === "antigravity") {
+      handleAntigravity(obj);
+    } else if (agent === "claude-code") {
+      handleClaude(obj);
+    } else if (agent === "codex") {
+      handleCodex(obj);
+    }
+  };
+
+  const handleAntigravity = (obj: Record<string, unknown>): void => {
+    const event = obj.event;
+    if (event === "init") {
+      emit(
+        chinese ? "已连接 Antigravity，正在开始分析…" : "Connected to Antigravity…",
+        chinese ? "连接 Antigravity" : "Connected Antigravity",
+      );
+      return;
+    }
+    if (event === "step_update") {
+      const step = asRecord(obj.step_update);
+      if (step === undefined) {
+        return;
+      }
+      if (step.step_type === "tool" && step.state === "ACTIVE") {
+        const info = asRecord(step.tool_info);
+        const params = asRecord(info?.parameters);
+        const toolName =
+          step.tool_name === "call_mcp_tool" && typeof params?.ToolName === "string"
+            ? params.ToolName
+            : typeof step.tool_name === "string"
+              ? step.tool_name
+              : "";
+        emitTool(toolName, params?.Path ?? params?.AbsolutePath);
+      } else if (step.step_type === "agent_response" && step.state === "DONE") {
+        emitTurn();
+      }
+      return;
+    }
+    if (event === "result") {
+      const res = asRecord(obj.result);
+      if (typeof res?.response === "string") {
+        resultText = res.response;
+      }
+      if (res?.status === "ERROR" && typeof res.error === "string" && res.error.length > 0) {
+        resultError = res.error;
+      }
+    }
+  };
+
+  const handleClaude = (obj: Record<string, unknown>): void => {
+    if (obj.type === "system" && obj.subtype === "init") {
+      emit(
+        chinese ? "已连接 Claude Code，正在开始分析…" : "Connected to Claude Code…",
+        chinese ? "连接 Claude Code" : "Connected Claude Code",
+      );
+      return;
+    }
+    if (obj.type === "assistant") {
+      const message = asRecord(obj.message);
+      const content = Array.isArray(message?.content) ? message.content : [];
+      let sawTool = false;
+      for (const entry of content) {
+        const block = asRecord(entry);
+        if (block?.type === "tool_use" && typeof block.name === "string") {
+          sawTool = true;
+          const input = asRecord(block.input);
+          emitTool(block.name, input?.file_path);
+        }
+      }
+      if (!sawTool) {
+        emitTurn();
+      }
+      return;
+    }
+    if (obj.type === "result") {
+      if (typeof obj.result === "string") {
+        resultText = obj.result;
+      }
+      if (obj.is_error === true) {
+        const errors = Array.isArray(obj.errors)
+          ? obj.errors.filter((entry): entry is string => typeof entry === "string")
+          : [];
+        resultError = errors[0] ?? (typeof obj.result === "string" ? obj.result : undefined);
+      }
+    }
+  };
+
+  const handleCodex = (obj: Record<string, unknown>): void => {
+    if (obj.type === "thread.started") {
+      emit(
+        chinese ? "已连接 Codex，正在开始分析…" : "Connected to Codex…",
+        chinese ? "连接 Codex" : "Connected Codex",
+      );
+      return;
+    }
+    if (obj.type === "item.started" || obj.type === "item.completed") {
+      const item = asRecord(obj.item);
+      if (item === undefined) {
+        return;
+      }
+      if (item.type === "mcp_tool_call" && typeof item.tool === "string") {
+        emitTool(item.tool);
+      } else if (item.type === "command_execution" && obj.type === "item.started") {
+        emit(
+          chinese ? "正在只读检索仓库信息…" : "Inspecting repository…",
+          chinese ? "检索仓库" : "Inspect repo",
+        );
+      } else if (item.type === "reasoning" && obj.type === "item.completed") {
+        emitTurn();
+      } else if (item.type === "agent_message" && typeof item.text === "string") {
+        resultText = item.text;
+      }
+    }
+  };
+
+  return {
+    push: (chunk: string): void => {
+      received = true;
+      buffer += chunk;
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        handleLine(line);
+      }
+    },
+    flush: (): void => {
+      if (buffer.length > 0) {
+        handleLine(buffer);
+        buffer = "";
+      }
+    },
+    hasReceivedOutput: () => received,
+    finalText: () => resultText,
+    error: () => resultError,
+  };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 function missingAgentMessage(preferred: PreferredAgent, language: string): string {
