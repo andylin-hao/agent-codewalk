@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "kind": "branch",
+  "id": "fixture-branch-session",
+  "workspaceFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "title": "Add token expiry verification",
+  "summary": "Centralizes token expiry verification inside the auth middleware before route handlers run.",
+  "overview": {
+    "problem": "Expired tokens previously reached route handlers and failed inconsistently.",
+    "design": "Validate token expiry once in middleware, propagate a typed AuthError, and keep handlers focused on business logic.",
+    "takeaways": [
+      "Clock skew tolerance is fixed at 30 seconds.",
+      "Unrelated formatting hunks in tests are omitted from the core narrative."
+    ],
+    "diagram": {
+      "nodes": [
+        {
+          "id": "entry",
+          "label": "Auth middleware",
+          "detail": "Checks expiry before dispatch",
+          "stepId": "chapter-validation"
+        },
+        {
+          "id": "policy",
+          "label": "Expiry policy",
+          "detail": "Compares exp with skew",
+          "stepId": "check-expiry"
+        }
+      ],
+      "edges": [
+        { "from": "entry", "to": "policy", "label": "verifies" }
+      ]
+    }
+  },
+  "branchScope": {
+    "branch": "feat/token-expiry",
+    "baseRef": "main",
+    "mergeBase": "1111111111111111111111111111111111111111",
+    "headCommit": "2222222222222222222222222222222222222222",
+    "includeWorkingTree": true,
+    "commits": [
+      { "sha": "2222222", "subject": "feat(auth): reject expired tokens in middleware" }
+    ],
+    "changedFileCount": 3,
+    "additions": 42,
+    "deletions": 8
+  },
+  "agent": { "kind": "claude-code" },
+  "task": {
+    "id": "branch-fixture-task",
+    "goal": "Explain branch feat/token-expiry against main",
+    "startedAt": "2026-01-01T00:00:00Z",
+    "completedAt": "2026-01-01T00:01:00Z"
+  },
+  "createdAt": "2026-01-01T00:01:00Z",
+  "steps": [
+    {
+      "id": "chapter-validation",
+      "depth": 0,
+      "role": "chapter",
+      "title": "1. Reject expired tokens at the boundary",
+      "explanation": "This chapter explains why validation moved out of individual handlers into the middleware boundary.",
+      "changeKind": "context",
+      "flowAfter": [],
+      "targetAvailable": false
+    },
+    {
+      "id": "check-expiry",
+      "parentId": "chapter-validation",
+      "depth": 1,
+      "role": "guard",
+      "path": "src/auth.rs",
+      "title": "Reject tokens past their skew window",
+      "explanation": "Rejecting tokens here guarantees downstream handlers always observe an active session.",
+      "changeKind": "add",
+      "anchor": {
+        "startLine": 12,
+        "endLine": 18,
+        "lineCount": 7,
+        "normalizedHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "symbol": "ensure_active"
+      },
+      "flowAfter": [],
+      "targetAvailable": true
+    }
+  ],
+  "fileOrder": ["chapter-validation", "check-expiry"],
+  "flowOrder": ["chapter-validation", "check-expiry"],
+  "changedHunks": [
+    { "path": "src/auth.rs", "startLine": 12, "endLine": 18, "kind": "add" },
+    { "path": "tests/auth.rs", "startLine": 40, "endLine": 45, "kind": "modify" }
+  ],
+  "uncoveredHunks": [
+    { "path": "tests/auth.rs", "startLine": 40, "endLine": 45, "kind": "modify" }
+  ],
+  "excludedChanges": [],
+  "degradedBaseline": false
+}

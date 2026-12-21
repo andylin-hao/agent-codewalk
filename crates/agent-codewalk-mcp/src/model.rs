@@ -13,6 +13,91 @@ pub enum AgentKind {
     Other,
 }
 
+/// The narrative role a step plays inside the overall design.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StepRole {
+    Chapter,
+    Entry,
+    Core,
+    Data,
+    Wiring,
+    Guard,
+    Test,
+    Context,
+}
+
+/// A node in the high-level architecture or flow diagram shown on the overview page.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct DiagramNode {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<String>,
+}
+
+/// A directional relationship between two nodes in the overview diagram.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct DiagramEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Interactive architecture/flow diagram rendered locally in the overview page.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct OverviewDiagram {
+    pub nodes: Vec<DiagramNode>,
+    pub edges: Vec<DiagramEdge>,
+}
+
+/// Structured top-down design overview shown before diving into individual code blocks.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct WalkthroughOverview {
+    pub problem: String,
+    pub design: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takeaways: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagram: Option<OverviewDiagram>,
+}
+
+/// A commit included in a branch diff walkthrough.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct BranchCommit {
+    pub sha: String,
+    pub subject: String,
+}
+
+/// Metadata capturing the exact Git branch diff scope of a branch walkthrough.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct BranchScope {
+    pub branch: String,
+    pub base_ref: String,
+    pub merge_base: String,
+    pub head_commit: String,
+    pub include_working_tree: bool,
+    pub commits: Vec<BranchCommit>,
+    pub changed_file_count: u32,
+    pub additions: u32,
+    pub deletions: u32,
+}
+
 /// Arguments accepted by the `begin_task` MCP tool.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,21 +122,65 @@ pub struct BeginTaskResult {
     pub warnings: Vec<String>,
 }
 
-/// A code range and explanation supplied by the modifying agent.
+/// Arguments accepted by the `inspect_branch_diff` MCP tool.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct InspectBranchDiffRequest {
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub include_working_tree: Option<bool>,
+}
+
+/// Per-file summary returned by `inspect_branch_diff`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchFileSummary {
+    pub path: String,
+    pub status: ChangeKind,
+    pub additions: u32,
+    pub deletions: u32,
+    pub hunks: Vec<ChangeHunk>,
+}
+
+/// Structured summary of the current branch diff relative to its merge base.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchDiffInspection {
+    pub workspace_root: String,
+    pub branch: String,
+    pub base_ref: String,
+    pub merge_base: String,
+    pub head_commit: String,
+    pub include_working_tree: bool,
+    pub commits: Vec<BranchCommit>,
+    pub files: Vec<BranchFileSummary>,
+    pub excluded_changes: Vec<ExcludedChange>,
+    pub total_files: u32,
+    pub total_additions: u32,
+    pub total_deletions: u32,
+}
+
+/// A code range (or conceptual chapter) and explanation supplied by the agent.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct StepInput {
     pub id: String,
-    pub path: String,
-    /// Omitted only by a step that has children, which then inherits the block of its
-    /// first leaf descendant.
+    /// Omitted only by a conceptual chapter step that groups child steps.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Omitted by a conceptual chapter, or by an anchored parent that inherits its first
+    /// leaf descendant's block in the same file.
     #[serde(default)]
     pub start_line: Option<u32>,
     #[serde(default)]
     pub end_line: Option<u32>,
     pub title: String,
     pub explanation: String,
+    #[serde(default)]
+    pub role: Option<StepRole>,
     #[serde(default)]
     pub flow_after: Vec<String>,
     #[serde(default)]
@@ -61,12 +190,12 @@ pub struct StepInput {
     pub parent_id: Option<String>,
 }
 
-/// A step input with its range settled, so later stages never handle the absent case.
+/// A step input with its target settled, so later stages never handle partial ranges.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedStep {
     pub input: StepInput,
-    pub start_line: u32,
-    pub end_line: u32,
+    pub path: Option<String>,
+    pub range: Option<(u32, u32)>,
     pub depth: u32,
 }
 
@@ -79,6 +208,34 @@ pub struct PublishWalkthroughRequest {
     pub task_id: Option<String>,
     pub title: String,
     pub summary: String,
+    #[serde(default)]
+    pub overview: Option<WalkthroughOverview>,
+    pub steps: Vec<StepInput>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Arguments accepted by the `publish_branch_walkthrough` MCP tool.
+///
+/// Explains the overall design and core changes of the current Git branch against its
+/// merge base in pure core narrative mode: remaining hunks are recorded cleanly in
+/// `uncoveredHunks` for on-demand inspection rather than blocking publication.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct PublishBranchWalkthroughRequest {
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub include_working_tree: Option<bool>,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub overview: Option<WalkthroughOverview>,
     pub steps: Vec<StepInput>,
     #[serde(default)]
     pub goal: Option<String>,
@@ -99,6 +256,8 @@ pub struct PublishExplanationRequest {
     pub title: String,
     pub summary: String,
     pub topic: String,
+    #[serde(default)]
+    pub overview: Option<WalkthroughOverview>,
     pub steps: Vec<StepInput>,
     #[serde(default)]
     pub agent: AgentKind,
@@ -168,6 +327,10 @@ pub struct Walkthrough {
     pub workspace_fingerprint: String,
     pub title: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overview: Option<WalkthroughOverview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_scope: Option<BranchScope>,
     pub agent: WalkthroughAgent,
     pub task: WalkthroughTask,
     pub created_at: String,
@@ -175,8 +338,8 @@ pub struct Walkthrough {
     pub file_order: Vec<String>,
     pub flow_order: Vec<String>,
     pub changed_hunks: Vec<ChangeHunk>,
-    /// Hunks that no step explains. Only a degraded baseline may publish a
-    /// non-empty list; a complete baseline rejects publication instead.
+    /// Hunks that no step explains. Allowed when `degraded_baseline` is true or when
+    /// `kind` is `Branch` (pure core narrative mode).
     pub uncovered_hunks: Vec<ChangeHunk>,
     pub excluded_changes: Vec<ExcludedChange>,
     pub degraded_baseline: bool,
@@ -213,11 +376,15 @@ pub struct WalkthroughStep {
     /// a session published before nesting existed, which reads back as a flat list.
     #[serde(default)]
     pub depth: u32,
-    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<StepRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub title: String,
     pub explanation: String,
     pub change_kind: ChangeKind,
-    pub anchor: CodeAnchor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<CodeAnchor>,
     pub flow_after: Vec<String>,
     pub target_available: bool,
     /// The baseline text this step replaced, present when a diff can be shown.
@@ -246,6 +413,8 @@ pub enum WalkthroughKind {
     Change,
     /// A tour of code that was not modified, published for an analysis request.
     Explanation,
+    /// A core-narrative walkthrough of a Git branch diff against its merge base.
+    Branch,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -255,7 +424,7 @@ pub enum ChangeKind {
     Modify,
     Delete,
     Rename,
-    /// The block did not change; it is shown because the walkthrough needs it.
+    /// The block did not change (or is a conceptual chapter); shown for narrative clarity.
     Context,
 }
 

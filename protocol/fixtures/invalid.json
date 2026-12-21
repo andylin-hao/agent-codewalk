@@ -312,6 +312,97 @@
         "steps.1.changeKind": "context",
         "steps.0.previousText": "let ready = false;"
       }
+    },
+    {
+      "name": "unknown-step-role",
+      "layer": "deserialization",
+      "expect": "unsupported value",
+      "set": {
+        "steps.0.role": "summary"
+      }
+    },
+    {
+      "name": "step-path-without-anchor",
+      "layer": "schema",
+      "expect": "anchor",
+      "delete": [
+        "steps.0.anchor"
+      ]
+    },
+    {
+      "name": "step-anchor-without-path",
+      "layer": "schema",
+      "expect": "path",
+      "delete": [
+        "steps.0.path"
+      ]
+    },
+    {
+      "name": "conceptual-step-claims-target-available",
+      "layer": "semantics",
+      "expect": "conceptual step",
+      "delete": [
+        "steps.0.path",
+        "steps.0.anchor"
+      ],
+      "set": {
+        "steps.0.changeKind": "context",
+        "steps.0.targetAvailable": true
+      }
+    },
+    {
+      "name": "diagram-edge-references-unknown-node",
+      "layer": "semantics",
+      "expect": "unknown diagram node",
+      "set": {
+        "overview": {
+          "problem": "Problem",
+          "design": "Design",
+          "diagram": {
+            "nodes": [
+              { "id": "n1", "label": "Node 1" }
+            ],
+            "edges": [
+              { "from": "n1", "to": "missing" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "diagram-node-references-unknown-step",
+      "layer": "semantics",
+      "expect": "unknown step",
+      "set": {
+        "overview": {
+          "problem": "Problem",
+          "design": "Design",
+          "diagram": {
+            "nodes": [
+              { "id": "n1", "label": "Node 1", "stepId": "missing-step" }
+            ],
+            "edges": []
+          }
+        }
+      }
+    },
+    {
+      "name": "branch-scope-negative-additions",
+      "layer": "deserialization",
+      "expect": "non-negative integer",
+      "set": {
+        "branchScope": {
+          "branch": "feat/x",
+          "baseRef": "main",
+          "mergeBase": "1111111",
+          "headCommit": "2222222",
+          "includeWorkingTree": true,
+          "commits": [],
+          "changedFileCount": 1,
+          "additions": -1,
+          "deletions": 0
+        }
+      }
     }
   ]
 }

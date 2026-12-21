@@ -8,6 +8,7 @@ use agent_codewalk_mcp::model::Walkthrough;
 use serde_json::Value;
 
 const VALID_MINIMAL: &str = include_str!("../../../protocol/fixtures/valid-minimal.json");
+const VALID_BRANCH: &str = include_str!("../../../protocol/fixtures/valid-branch.json");
 const NEGATIVE: &str = include_str!("../../../protocol/fixtures/invalid.json");
 
 #[test]
@@ -16,6 +17,17 @@ fn accepts_the_shared_minimal_fixture() {
     assert_eq!(walkthrough.schema_version, 1);
     assert_eq!(walkthrough.file_order, vec!["ready"]);
     assert!(walkthrough.uncovered_hunks.is_empty());
+}
+
+#[test]
+fn accepts_the_shared_branch_fixture() {
+    let walkthrough: Walkthrough = serde_json::from_str(VALID_BRANCH).unwrap();
+    assert_eq!(walkthrough.schema_version, 1);
+    assert!(walkthrough.overview.is_some());
+    assert!(walkthrough.branch_scope.is_some());
+    assert!(walkthrough.steps[0].anchor.is_none());
+    assert!(walkthrough.steps[1].anchor.is_some());
+    assert_eq!(walkthrough.uncovered_hunks.len(), 1);
 }
 
 #[test]
@@ -75,8 +87,12 @@ fn round_trips_a_published_walkthrough() {
     assert_eq!(decoded.id, walkthrough.id);
     assert_eq!(decoded.steps.len(), walkthrough.steps.len());
     assert_eq!(
-        decoded.steps[0].anchor.normalized_hash,
-        walkthrough.steps[0].anchor.normalized_hash
+        decoded.steps[0].anchor.as_ref().unwrap().normalized_hash,
+        walkthrough.steps[0]
+            .anchor
+            .as_ref()
+            .unwrap()
+            .normalized_hash
     );
 }
 

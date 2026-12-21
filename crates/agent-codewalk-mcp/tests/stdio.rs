@@ -113,6 +113,8 @@ fn publishes_a_session_an_editor_can_load_when_started_in_a_subdirectory() {
     assert_eq!(
         names,
         vec![
+            "inspect_branch_diff",
+            "publish_branch_walkthrough",
             "begin_task",
             "publish_walkthrough",
             "publish_explanation",
@@ -173,7 +175,7 @@ fn publishes_a_session_an_editor_can_load_when_started_in_a_subdirectory() {
     let walkthrough: Walkthrough =
         serde_json::from_slice(&fs::read(session_path).unwrap()).unwrap();
     assert_eq!(walkthrough.steps.len(), 1);
-    assert_eq!(walkthrough.steps[0].path, "src/lib.rs");
+    assert_eq!(walkthrough.steps[0].path.as_deref(), Some("src/lib.rs"));
     assert_eq!(walkthrough.steps[0].previous_text.as_deref(), Some("    1"));
     assert!(walkthrough.uncovered_hunks.is_empty());
 
@@ -318,6 +320,84 @@ fn rejects_an_unknown_method_without_stopping() {
 
     let ping = companion.request("ping", &json!({}));
     assert!(ping["result"].is_object(), "the server must stay usable");
+    companion.shutdown();
+}
+
+#[test]
+fn prompt_reminder_outputs_nothing_in_default_manual_mode() {
+    let workspace = tempdir().unwrap();
+    let state = tempdir().unwrap();
+    initialize_repository(workspace.path());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-codewalk-mcp"))
+        .arg("--prompt-reminder")
+        .current_dir(workspace.path())
+        .env("AGENT_CODEWALK_HOME", state.path())
+        .env_remove("AGENT_CODEWALK_TRIGGER")
+        .output()
+        .expect("prompt reminder must execute");
+    assert!(output.status.success());
+    assert!(
+        output.stdout.is_empty(),
+        "manual mode must emit zero prompt-reminder tokens, got: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn inspects_and_publishes_branch_walkthrough_over_stdio() {
+    let workspace = tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let repository = workspace.path();
+    initialize_repository(repository);
+    git(repository, &["branch", "-M", "main"]);
+    git(repository, &["checkout", "-qb", "feat/demo"]);
+    fs::write(
+        repository.join("src/lib.rs"),
+        "pub fn value() -> i32 {\n    99\n}\n",
+    )
+    .unwrap();
+    git(repository, &["add", "."]);
+    git(repository, &["commit", "-qm", "feat: raise default"]);
+
+    let mut companion = Companion::start(repository, state.path());
+    let inspected = companion.call_tool("inspect_branch_diff", &json!({}));
+    assert_eq!(inspected["branch"].as_str(), Some("feat/demo"));
+    assert_eq!(inspected["baseRef"].as_str(), Some("main"));
+    assert_eq!(inspected["totalFiles"].as_u64(), Some(1));
+
+    let published = companion.call_tool(
+        "publish_branch_walkthrough",
+        &json!({
+            "title": "Raise default value",
+            "summary": "Raises the default returned by value().",
+            "overview": {
+                "problem": "Old default 1 was too low.",
+                "design": "Update value() to return 99."
+            },
+            "steps": [{
+                "id": "ch",
+                "role": "chapter",
+                "title": "Update default",
+                "explanation": "Explains the core constant change."
+            }, {
+                "id": "val",
+                "parentId": "ch",
+                "role": "core",
+                "path": "src/lib.rs",
+                "startLine": 1,
+                "endLine": 3,
+                "title": "Return 99",
+                "explanation": "Updates the returned default value."
+            }]
+        }),
+    );
+    assert_eq!(published["stepCount"].as_u64(), Some(2));
+    let walkthrough: Walkthrough =
+        serde_json::from_slice(&fs::read(published["sessionPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(walkthrough.kind, WalkthroughKind::Branch);
+    assert_eq!(walkthrough.steps[1].previous_text.as_deref(), Some("    1"));
     companion.shutdown();
 }
 

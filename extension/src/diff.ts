@@ -7,10 +7,6 @@ export const DIFF_SCHEME = "agent-codewalk";
 
 /**
  * Serves the two snippets of a per-step diff.
- *
- * The companion records only the lines a step replaced, never whole files, so the diff
- * compares the recorded baseline excerpt with the code the step currently highlights
- * rather than opening two full documents.
  */
 export class StepDiffProvider implements vscode.TextDocumentContentProvider, vscode.Disposable {
   private readonly contents = new Map<string, string>();
@@ -36,11 +32,11 @@ export class StepDiffProvider implements vscode.TextDocumentContentProvider, vsc
    * @returns Whether a diff was available.
    */
   public async show(step: WalkthroughStep, currentText: string): Promise<boolean> {
-    if (step.previousText === undefined) {
+    if (step.previousText === undefined || step.path === undefined) {
       return false;
     }
-    const before = this.publish(step, "before", step.previousText);
-    const after = this.publish(step, "after", currentText);
+    const before = this.publish(step.id, step.path, "before", step.previousText);
+    const after = this.publish(step.id, step.path, "after", currentText);
     await vscode.commands.executeCommand(
       "vscode.diff",
       before,
@@ -58,10 +54,15 @@ export class StepDiffProvider implements vscode.TextDocumentContentProvider, vsc
     this.registration = undefined;
   }
 
-  private publish(step: WalkthroughStep, side: "before" | "after", content: string): vscode.Uri {
-    const extension = suffix(step.path);
+  private publish(
+    stepId: string,
+    stepPath: string,
+    side: "before" | "after",
+    content: string,
+  ): vscode.Uri {
+    const extension = suffix(stepPath);
     const uri = vscode.Uri.parse(
-      `${DIFF_SCHEME}:/${side}/${encodeURIComponent(step.id)}/${basename(step.path)}${extension}`,
+      `${DIFF_SCHEME}:/${side}/${encodeURIComponent(stepId)}/${basename(stepPath)}${extension}`,
     );
     this.contents.set(uri.toString(), content);
     this.changeEmitter.fire(uri);

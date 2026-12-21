@@ -1,14 +1,23 @@
+import path from "node:path";
+
 import * as vscode from "vscode";
 
 import { StepCodeLensProvider } from "./codelens.js";
 import { StepDiffProvider } from "./diff.js";
+import { isSafeGitRef } from "./git.js";
 import { format, messagesFor } from "./i18n.js";
 import { IntegrationInstaller, VERSION } from "./installer.js";
 import { WalkthroughPlayer } from "./player.js";
 import { SessionStore } from "./storage.js";
+import { OVERVIEW_TARGET_ID } from "./threads.js";
 import { configuredTrigger, writeCompanionTrigger } from "./trigger.js";
-import type { ChangeKind, ViewState, WalkthroughKind } from "./types.js";
+import type { BranchWalkthroughStyle, ChangeKind, ViewState, WalkthroughKind } from "./types.js";
 import { WalkthroughViewProvider } from "./webview.js";
+
+const VIEW_FOCUS_COMMANDS = [
+  "agentCodeWalk.walkthrough.focus",
+  "agentCodeWalk.walkthroughPrimary.focus",
+] as const;
 
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel("Agent CodeWalk", { log: true });
@@ -22,8 +31,6 @@ export function activate(context: vscode.ExtensionContext): void {
   const installer = new IntegrationInstaller(context, output);
   const status = createStatusBarItem();
 
-  // The companion is started by the agent, so the only way an editor setting reaches it
-  // is through the data directory they share. Write it now and whenever it changes.
   void writeCompanionTrigger(output, configuredTrigger());
 
   context.subscriptions.push(
@@ -40,8 +47,6 @@ export function activate(context: vscode.ExtensionContext): void {
     diffs.register(),
     contextDecoration,
     ...Object.values(decorations),
-    // The same provider serves both entry points, so whichever the reader opens shows the
-    // step the other one is on.
     vscode.window.registerWebviewViewProvider("agentCodeWalk.walkthrough", provider),
     vscode.window.registerWebviewViewProvider("agentCodeWalk.walkthroughPrimary", provider),
     vscode.languages.registerCodeLensProvider({ scheme: "file" }, lenses),
@@ -61,15 +66,22 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }),
     command("agentCodeWalk.openLatest", async () => {
-      // Revealing a view is a convenience, not the command, and either entry point will
-      // do. The Secondary Side Bar is tried first because that is where the walkthrough
-      // belongs; an editor that can host neither must still play the walkthrough rather
-      // than failing with an error about a view the reader never asked for.
-      await reveal(output, [
-        "agentCodeWalk.walkthrough.focus",
-        "agentCodeWalk.walkthroughPrimary.focus",
-      ]);
+      await reveal(output, VIEW_FOCUS_COMMANDS);
       await player.openLatest();
+    }),
+    command("agentCodeWalk.explainBranch", async () => {
+      await reveal(output, VIEW_FOCUS_COMMANDS);
+      await player.explainCurrentBranch();
+    }),
+    command("agentCodeWalk.explainBranchWithBase", async () => {
+      await explainBranchWithBase(player, output);
+    }),
+    command("agentCodeWalk.cancelGeneration", () => {
+      player.cancelGeneration();
+    }),
+    command("agentCodeWalk.showOverview", async () => {
+      await reveal(output, VIEW_FOCUS_COMMANDS);
+      await player.showOverview();
     }),
     command("agentCodeWalk.previous", () => player.previous()),
     command("agentCodeWalk.next", () => player.next()),
@@ -80,6 +92,16 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     commandWithArgument("agentCodeWalk.toggleStep", async (stepId) => {
       await player.toggleStep(stepId);
+    }),
+    commandWithArgument("agentCodeWalk.askStep", async (stepId) => {
+      await reveal(output, VIEW_FOCUS_COMMANDS);
+      await player.focusAsk(stepId);
+    }),
+    command("agentCodeWalk.askSelection", async () => {
+      await askAboutSelection(player, output);
+    }),
+    command("agentCodeWalk.copyReviewSummary", async () => {
+      await copyReviewSummary(player);
     }),
     command("agentCodeWalk.expandAll", () => player.expandAll()),
     command("agentCodeWalk.collapseAll", () => player.collapseAll()),
@@ -109,12 +131,180 @@ export function activate(context: vscode.ExtensionContext): void {
   player.start();
 }
 
-/**
- * Focuses the first view that will accept it.
- *
- * @param output Receives a note when no view could be revealed.
- * @param commands Focus commands to try, most preferred first.
- */
+interface BasePick extends vscode.QuickPickItem {
+  readonly baseRef?: string;
+  readonly includeWorkingTree: boolean;
+  readonly custom?: boolean;
+}
+
+interface StylePick extends vscode.QuickPickItem {
+  readonly style: BranchWalkthroughStyle;
+}
+
+/** Lets the reader pick a comparison base ref and narrative style before generating. */
+export async function explainBranchWithBase(
+  player: WalkthroughPlayer,
+  output: vscode.LogOutputChannel,
+): Promise<void> {
+  const chinese = vscode.env.language.toLowerCase().startsWith("zh");
+  const info = await player.refreshBranchInfo();
+  if (!info.isGitRepo) {
+    await vscode.window.showInformationMessage(messagesFor(vscode.env.language).noGitRepo);
+    return;
+  }
+  const picks: BasePick[] = [
+    ...info.baseCandidates.map((candidate) => ({
+      label: `${info.branch ?? "HEAD"} vs ${candidate}`,
+      description:
+        candidate === "HEAD"
+          ? chinese
+            ? "仅讲解当前工作区未提交改动"
+            : "Uncommitted workspace changes only"
+          : chinese
+            ? "分支提交 + 当前工作区改动"
+            : "Branch commits + uncommitted changes",
+      baseRef: candidate,
+      includeWorkingTree: true,
+    })),
+    ...(info.defaultBaseRef !== undefined && info.defaultBaseRef !== "HEAD"
+      ? [
+          {
+            label: `${info.branch ?? "HEAD"} vs ${info.defaultBaseRef} (${chinese ? "仅已提交" : "committed only"})`,
+            description: chinese
+              ? "忽略未提交修改，只讲分支提交历史"
+              : "Ignore uncommitted changes and explain commits only",
+            baseRef: info.defaultBaseRef,
+            includeWorkingTree: false,
+          },
+        ]
+      : []),
+    {
+      label: chinese ? "自定义基线分支或 Commit…" : "Custom base ref or commit…",
+      description: chinese ? "手动输入任意 Git 分支、标签或 SHA" : "Enter any Git branch, tag, or SHA",
+      includeWorkingTree: true,
+      custom: true,
+    },
+  ];
+  const pickedBase = await vscode.window.showQuickPick<BasePick>(picks, {
+    title: chinese ? "选择分支对比基线" : "Choose Branch Diff Base",
+    placeHolder: chinese ? "选择要对比的基线分支或范围" : "Select base ref to compare against",
+  });
+  if (pickedBase === undefined) {
+    return;
+  }
+  let baseRef = pickedBase.baseRef;
+  if (pickedBase.custom === true) {
+    const typed = await vscode.window.showInputBox({
+      prompt: chinese ? "输入 Git 基线 ref（例如 main、origin/main、HEAD~3）" : "Enter a Git base ref (e.g. main, origin/main, HEAD~3)",
+      placeHolder: info.defaultBaseRef ?? "main",
+    });
+    if (typed === undefined || typed.trim().length === 0) {
+      return;
+    }
+    const trimmed = typed.trim();
+    if (!isSafeGitRef(trimmed)) {
+      await vscode.window.showWarningMessage(
+        chinese ? `无效的 Git ref：${trimmed}` : `Invalid Git ref: ${trimmed}`,
+      );
+      return;
+    }
+    baseRef = trimmed;
+  }
+
+  const stylePicks: StylePick[] = [
+    {
+      label: chinese ? "核心脉络（推荐）" : "Core narrative (Recommended)",
+      description: chinese ? "先总体设计，再讲核心改动代码块" : "Overall design first, then key logic blocks",
+      style: "core",
+    },
+    {
+      label: chinese ? "深度 Review" : "Deep review",
+      description: chinese ? "聚焦边界条件、错误处理与潜在风险" : "Focus on edge cases, failure paths, and risks",
+      style: "review",
+    },
+    {
+      label: chinese ? "新人导读" : "Onboarding tour",
+      description: chinese ? "补足更多未修改的上下游上下文" : "Include extra unchanged caller context",
+      style: "onboarding",
+    },
+  ];
+  const pickedStyle = await vscode.window.showQuickPick<StylePick>(stylePicks, {
+    title: chinese ? "选择讲解视角" : "Choose Walkthrough Style",
+    placeHolder: chinese ? "选择本次分支讲解的侧重点" : "Select narrative focus",
+  });
+  if (pickedStyle === undefined) {
+    return;
+  }
+  await reveal(output, VIEW_FOCUS_COMMANDS);
+  await player.explainCurrentBranch({
+    ...(baseRef === undefined ? {} : { baseRef }),
+    includeWorkingTree: pickedBase.includeWorkingTree,
+    style: pickedStyle.style,
+  });
+}
+
+/** Sends the active editor selection directly into the walkthrough's Q&A panel. */
+export async function askAboutSelection(
+  player: WalkthroughPlayer,
+  output: vscode.LogOutputChannel,
+): Promise<void> {
+  const state = player.getState();
+  if (state.stepCount === 0) {
+    await vscode.window.showInformationMessage(messagesFor(vscode.env.language).noWalkthrough);
+    return;
+  }
+  const editor = vscode.window.activeTextEditor;
+  const selection = editor?.selection;
+  if (editor === undefined || selection === undefined) {
+    await reveal(output, VIEW_FOCUS_COMMANDS);
+    await player.focusAsk(state.step?.id ?? OVERVIEW_TARGET_ID);
+    return;
+  }
+  const chinese = vscode.env.language.toLowerCase().startsWith("zh");
+  const startLine = selection.start.line + 1;
+  const endLine = selection.end.line + 1;
+  const lines: string[] = [];
+  for (let line = selection.start.line; line <= selection.end.line; line += 1) {
+    lines.push(editor.document.lineAt(line).text);
+  }
+  const selectedCode = lines.join("\n").trim();
+  const question = await vscode.window.showInputBox({
+    title: chinese ? "在 Agent CodeWalk 中追问选中代码" : "Ask About Selected Code",
+    prompt: chinese ? "输入你想问的问题" : "What would you like to ask about this selection?",
+    placeHolder: chinese ? "例如：这段代码在整体分支设计中起什么作用？" : "e.g. How does this block fit into the overall branch design?",
+  });
+  if (question === undefined || question.trim().length === 0) {
+    return;
+  }
+  const folderRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const relative =
+    folderRoot === undefined
+      ? path.basename(editor.document.fileName)
+      : path.relative(folderRoot, editor.document.fileName).replaceAll("\\", "/");
+  const targetId = state.panel === "overview" ? OVERVIEW_TARGET_ID : (state.step?.id ?? OVERVIEW_TARGET_ID);
+  await reveal(output, VIEW_FOCUS_COMMANDS);
+  await player.askQuestion(targetId, question, {
+    selectionPath: relative,
+    selectionRange: `${String(startLine)}-${String(endLine)}`,
+    ...(selectedCode.length > 0 ? { selectionCode: selectedCode } : {}),
+  });
+}
+
+/** Copies local Q&A notes and flagged review questions to the clipboard. */
+export async function copyReviewSummary(player: WalkthroughPlayer): Promise<void> {
+  const markdown = player.exportReviewMarkdown();
+  if (markdown === undefined) {
+    await vscode.window.showInformationMessage(messagesFor(vscode.env.language).noWalkthrough);
+    return;
+  }
+  await vscode.env.clipboard.writeText(markdown);
+  const chinese = vscode.env.language.toLowerCase().startsWith("zh");
+  await vscode.window.showInformationMessage(
+    chinese ? "已复制讲解追问与批注摘要到剪贴板。" : "Copied walkthrough questions and notes to the clipboard.",
+  );
+}
+
+/** Focuses the first view that will accept it. */
 async function reveal(
   output: vscode.LogOutputChannel,
   commands: readonly string[],
@@ -143,7 +333,10 @@ export async function jumpToStep(player: WalkthroughPlayer): Promise<void> {
   }
   const picks: StepPick[] = state.steps.map((step) => ({
     label: `${String(step.position)}. ${step.title}`,
-    description: `${step.path}:${String(step.startLine)}`,
+    description:
+      step.path !== undefined && step.startLine !== undefined
+        ? `${step.path}:${String(step.startLine)}`
+        : messagesFor(vscode.env.language).chaptersGroup,
     ...(step.active ? { detail: "Current step" } : {}),
     stepId: step.id,
   }));
@@ -169,7 +362,11 @@ async function announce(
   }
   const messages = messagesFor(vscode.env.language);
   const template =
-    kind === "explanation" ? messages.explanationPublishedNotice : messages.publishedNotice;
+    kind === "branch"
+      ? messages.branchPublishedNotice
+      : kind === "explanation"
+        ? messages.explanationPublishedNotice
+        : messages.publishedNotice;
   const choice = await vscode.window.showInformationMessage(
     format(template, title, stepCount),
     messages.openWalkthrough,
@@ -244,8 +441,6 @@ function createDecorations(): Readonly<Record<ChangeKind, vscode.TextEditorDecor
       borderColor: new vscode.ThemeColor("gitDecoration.renamedResourceForeground"),
       overviewRulerColor: new vscode.ThemeColor("gitDecoration.renamedResourceForeground"),
     }),
-    // Nothing changed here. The highlight is neutral so it does not read as a diff,
-    // which is also every step of an explanation walkthrough.
     context: vscode.window.createTextEditorDecorationType({
       ...common,
       backgroundColor: new vscode.ThemeColor("editor.wordHighlightBackground"),
@@ -255,10 +450,6 @@ function createDecorations(): Readonly<Record<ChangeKind, vscode.TextEditorDecor
   };
 }
 
-/**
- * Marks the other steps of the same file. It is deliberately quieter than the active
- * decoration so that the current step stays the only thing the eye lands on.
- */
 function createContextDecoration(): vscode.TextEditorDecorationType {
   return vscode.window.createTextEditorDecorationType({
     isWholeLine: true,

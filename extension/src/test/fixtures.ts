@@ -6,21 +6,25 @@ import os from "node:os";
 import path from "node:path";
 
 import type {
+  BranchScope,
   ChangeHunk,
   ChangeKind,
+  StepRole,
   Walkthrough,
   WalkthroughKind,
+  WalkthroughOverview,
   WalkthroughStep,
 } from "../types.js";
 
 export interface StepOptions {
   readonly id: string;
-  readonly path: string;
-  readonly startLine: number;
-  readonly endLine: number;
-  readonly text: string;
+  readonly path?: string;
+  readonly startLine?: number;
+  readonly endLine?: number;
+  readonly text?: string;
   readonly title?: string;
   readonly explanation?: string;
+  readonly role?: StepRole;
   readonly changeKind?: ChangeKind;
   readonly flowAfter?: readonly string[];
   readonly targetAvailable?: boolean;
@@ -33,6 +37,8 @@ export interface WalkthroughOptions {
   readonly id?: string;
   readonly kind?: WalkthroughKind;
   readonly title?: string;
+  readonly overview?: WalkthroughOverview;
+  readonly branchScope?: BranchScope;
   readonly createdAt?: string;
   readonly degradedBaseline?: boolean;
   readonly uncoveredHunks?: readonly ChangeHunk[];
@@ -53,22 +59,30 @@ export function fingerprintOf(workspaceRoot: string): string {
 }
 
 export function buildStep(options: StepOptions): WalkthroughStep {
+  const anchored = options.path !== undefined;
+  const startLine = options.startLine ?? 1;
+  const endLine = options.endLine ?? startLine;
   return {
     id: options.id,
-    path: options.path,
+    ...(options.path === undefined ? {} : { path: options.path }),
     title: options.title ?? `Step ${options.id}`,
     explanation: options.explanation ?? `Explanation for ${options.id}.`,
     depth: options.depth ?? 0,
+    ...(options.role === undefined ? {} : { role: options.role }),
     ...(options.parentId === undefined ? {} : { parentId: options.parentId }),
-    changeKind: options.changeKind ?? "modify",
-    anchor: {
-      startLine: options.startLine,
-      endLine: options.endLine,
-      lineCount: options.endLine - options.startLine + 1,
-      normalizedHash: hashBlock(options.text),
-    },
+    changeKind: anchored ? (options.changeKind ?? "modify") : "context",
+    ...(anchored
+      ? {
+          anchor: {
+            startLine,
+            endLine,
+            lineCount: endLine - startLine + 1,
+            normalizedHash: hashBlock(options.text ?? ""),
+          },
+        }
+      : {}),
     flowAfter: options.flowAfter ?? [],
-    targetAvailable: options.targetAvailable ?? true,
+    targetAvailable: anchored ? (options.targetAvailable ?? true) : false,
     ...(options.previousText === undefined ? {} : { previousText: options.previousText }),
   };
 }
@@ -89,6 +103,8 @@ export function buildWalkthrough(
     workspaceFingerprint: fingerprintOf(workspaceRoot),
     title: options.title ?? "Add readiness helper",
     summary: "The helper is now consulted before start-up.",
+    ...(options.overview === undefined ? {} : { overview: options.overview }),
+    ...(options.branchScope === undefined ? {} : { branchScope: options.branchScope }),
     agent: { kind: "claude-code" },
     task: {
       id: "task-1",
@@ -100,7 +116,7 @@ export function buildWalkthrough(
     steps,
     fileOrder: options.fileOrder ?? identifiers,
     flowOrder: options.flowOrder ?? identifiers,
-    changedHunks: options.kind === "explanation" ? [] : steps.map(changedHunkFor),
+    changedHunks: options.kind === "explanation" ? [] : steps.flatMap(changedHunkFor),
     uncoveredHunks: options.uncoveredHunks ?? [],
     excludedChanges: [],
     degradedBaseline: options.degradedBaseline ?? false,
@@ -152,14 +168,19 @@ export async function writeSession(
   return sessionPath;
 }
 
-/** Maps a step onto the hunk a real publication would have recorded for it. */
-function changedHunkFor(step: WalkthroughStep): ChangeHunk {
-  return {
-    path: step.path,
-    startLine: step.anchor.startLine,
-    endLine: step.anchor.endLine,
-    kind: step.changeKind === "add" || step.changeKind === "delete" ? step.changeKind : "modify",
-  };
+/** Maps an anchored step onto the hunk a real publication would have recorded for it. */
+function changedHunkFor(step: WalkthroughStep): ChangeHunk[] {
+  if (step.path === undefined || step.anchor === undefined) {
+    return [];
+  }
+  return [
+    {
+      path: step.path,
+      startLine: step.anchor.startLine,
+      endLine: step.anchor.endLine,
+      kind: step.changeKind === "add" || step.changeKind === "delete" ? step.changeKind : "modify",
+    },
+  ];
 }
 
 async function createDirectory(base: string, name: string): Promise<string> {

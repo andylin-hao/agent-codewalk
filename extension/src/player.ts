@@ -1,25 +1,58 @@
-import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
+import path from "node:path";
 
 import * as vscode from "vscode";
 
+import {
+  runBranchWalkthrough,
+  runFollowUpQuestion,
+  type AgentRunResult,
+  type BranchPromptOptions,
+  type QuestionPromptOptions,
+} from "./agent-runner.js";
 import { resolveAnchor } from "./anchors.js";
 import type { StepDiffProvider } from "./diff.js";
+import { EMPTY_BRANCH_INFO, inspectGitBranch } from "./git.js";
 import { EMPTY_GRAPH, buildGraph } from "./graph.js";
+import { messagesFor } from "./i18n.js";
 import { VERSION } from "./installer.js";
 import { staleCompanion } from "./staleness.js";
+import { SessionStore, candidateRoots, type StoredWalkthrough } from "./storage.js";
+import {
+  OVERVIEW_TARGET_ID,
+  appendThreadMessage,
+  buildReviewMarkdown,
+  computeInlineDiff,
+  deleteThreads,
+  loadThreads,
+  saveThreads,
+  toggleMessagePin,
+  withReviewState,
+} from "./threads.js";
 import { ancestorsOf, expandedForDepth, visibleOrder } from "./tree.js";
-import { SessionStore, type StoredWalkthrough } from "./storage.js";
 import type {
+  ActivePanel,
+  AskStatus,
+  BranchInfo,
+  BranchWalkthroughStyle,
   ChangeHunk,
   ChangeKind,
+  ChapterChildSummary,
   ExplanationMode,
+  GenerationStatus,
+  InlineDiffLine,
+  LocalCliAgent,
+  PreferredAgent,
   SessionSummary,
+  StepBreadcrumb,
+  StepGraph,
   StepGroup,
   StepSummary,
-  StepGraph,
+  UncoveredFileGroup,
   ViewState,
   WalkthroughStep,
+  WalkthroughThreads,
 } from "./types.js";
 
 /** Slowest acceptable fallback poll when the filesystem watch cannot be trusted. */
@@ -35,24 +68,63 @@ export interface LocatedStep {
   readonly active: boolean;
 }
 
+export interface ExplainBranchOptions {
+  readonly baseRef?: string;
+  readonly includeWorkingTree?: boolean;
+  readonly style?: BranchWalkthroughStyle;
+}
+
+export interface AskSelectionContext {
+  readonly selectionPath?: string;
+  readonly selectionRange?: string;
+  readonly selectionCode?: string;
+}
+
+export interface PlayerDependencies {
+  readonly inspectBranch?: (workspaceRoot: string) => Promise<BranchInfo>;
+  readonly runBranch?: (
+    workspaceRoot: string,
+    options: Omit<BranchPromptOptions, "agent"> & { readonly preferredAgent: PreferredAgent },
+    callbacks: {
+      readonly signal: AbortSignal;
+      readonly onAgentSelected: (agent: LocalCliAgent) => void;
+    },
+  ) => Promise<AgentRunResult>;
+  readonly runQuestion?: (
+    workspaceRoot: string,
+    options: QuestionPromptOptions & { readonly preferredAgent: PreferredAgent },
+    callbacks: { readonly signal: AbortSignal },
+  ) => Promise<AgentRunResult>;
+}
+
+const EMPTY_THREADS: WalkthroughThreads = { walkthroughId: "", targets: {} };
+
 export class WalkthroughPlayer implements vscode.Disposable {
   private readonly stateEmitter = new vscode.EventEmitter<ViewState>();
   private readonly publishEmitter = new vscode.EventEmitter<StoredWalkthrough>();
   private sessions: readonly StoredWalkthrough[] = [];
   private active: StoredWalkthrough | undefined;
-  // The graph opens first now that it shows one level at a time: a fifty-step
-  // walkthrough arrives as a handful of top-level steps rather than a scroll.
   private mode: ExplanationMode = "graph";
+  private panel: ActivePanel = "step";
   /** Steps whose children are showing. Seeded from `initialDepth` for each session. */
   private expanded = new Set<string>();
   private index = 0;
   private stale = false;
   private relocated = false;
+  private inlineDiff: InlineDiffLine[] = [];
   private error: string | undefined;
   private refreshTimer: NodeJS.Timeout | undefined;
   private watcher: vscode.Disposable | undefined;
   private known = new Set<string>();
   private started = false;
+  private branchInfo: BranchInfo = EMPTY_BRANCH_INFO;
+  private generation: GenerationStatus = { running: false };
+  private generationController: AbortController | undefined;
+  private ask: AskStatus = { running: false };
+  private askController: AbortController | undefined;
+  private threads: WalkthroughThreads = EMPTY_THREADS;
+  private pendingAskTargetId: string | undefined;
+  private pendingAskPrefill: string | undefined;
 
   /** Fires whenever the rendered state changes. */
   public readonly onDidChangeState = this.stateEmitter.event;
@@ -66,6 +138,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     private readonly context: vscode.TextEditorDecorationType,
     private readonly diffs: StepDiffProvider,
     private readonly output: vscode.LogOutputChannel,
+    private readonly deps: PlayerDependencies = {},
   ) {}
 
   public start(): void {
@@ -78,6 +151,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     );
     this.refreshTimer = setInterval(() => void this.refresh(), interval);
     this.watcher = this.store.watch(() => void this.refresh());
+    void this.refreshBranchInfo();
     // Emit once after the first load even when nothing was published, so that the
     // status bar and the `hasSession` context key start from a known state.
     void this.refresh().then(() => {
@@ -85,10 +159,24 @@ export class WalkthroughPlayer implements vscode.Disposable {
     });
   }
 
+  public async refreshBranchInfo(): Promise<BranchInfo> {
+    const root = await this.resolvePrimaryWorkspaceRoot();
+    if (root === undefined) {
+      this.branchInfo = EMPTY_BRANCH_INFO;
+      this.emit();
+      return this.branchInfo;
+    }
+    const inspect = this.deps.inspectBranch ?? inspectGitBranch;
+    this.branchInfo = await inspect(root);
+    this.emit();
+    return this.branchInfo;
+  }
+
   public async refresh(): Promise<void> {
     const result = await this.store.load();
     const previous = this.sessions.map((session) => session.walkthrough.id).join("\0");
     this.sessions = result.sessions;
+    const previousActiveId = this.active?.walkthrough.id;
     if (this.active !== undefined) {
       const identifier = this.active.walkthrough.id;
       this.active = this.sessions.find((session) => session.walkthrough.id === identifier);
@@ -96,6 +184,15 @@ export class WalkthroughPlayer implements vscode.Disposable {
     if (this.active === undefined) {
       this.active = this.sessions[0];
       this.index = 0;
+      if (this.active !== undefined) {
+        this.resetExpansion();
+        this.panel = shouldStartOnOverview(this.active.walkthrough) ? "overview" : "step";
+        this.threads = await loadThreads(this.active.workspaceRoot, this.active.walkthrough.id);
+      } else {
+        this.threads = EMPTY_THREADS;
+      }
+    } else if (this.active.walkthrough.id !== previousActiveId) {
+      this.threads = await loadThreads(this.active.workspaceRoot, this.active.walkthrough.id);
     }
     this.error =
       result.errors.length > 0
@@ -113,7 +210,20 @@ export class WalkthroughPlayer implements vscode.Disposable {
     await this.refresh();
     this.active = this.sessions[0];
     this.index = 0;
+    this.pendingAskTargetId = undefined;
+    this.pendingAskPrefill = undefined;
     this.resetExpansion();
+    if (this.active === undefined) {
+      this.threads = EMPTY_THREADS;
+      this.emit();
+      return;
+    }
+    this.threads = await loadThreads(this.active.workspaceRoot, this.active.walkthrough.id);
+    if (shouldStartOnOverview(this.active.walkthrough)) {
+      await this.showOverview();
+      return;
+    }
+    this.panel = "step";
     await this.showCurrentStep();
   }
 
@@ -121,7 +231,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
   private resetExpansion(): void {
     const levels = vscode.workspace
       .getConfiguration("agentCodeWalk")
-      .get<number>("initialDepth", 2);
+      .get<number>("initialDepth", 1);
     this.expanded = expandedForDepth(this.steps(), Math.max(1, levels));
   }
 
@@ -134,17 +244,40 @@ export class WalkthroughPlayer implements vscode.Disposable {
     }
     this.active = selected;
     this.index = 0;
+    this.pendingAskTargetId = undefined;
+    this.pendingAskPrefill = undefined;
     this.resetExpansion();
+    this.threads = await loadThreads(selected.workspaceRoot, selected.walkthrough.id);
+    if (shouldStartOnOverview(selected.walkthrough)) {
+      await this.showOverview();
+      return;
+    }
+    this.panel = "step";
+    await this.showCurrentStep();
+  }
+
+  /** Switches the sidebar to the top-down overall design & diagram view. */
+  public async showOverview(): Promise<void> {
+    this.panel = "overview";
+    this.stale = false;
+    this.relocated = false;
+    this.inlineDiff = [];
+    this.clearDecorations();
+    this.emit();
+    await Promise.resolve();
+  }
+
+  /** Moves from the overview landing page into block-by-block code reading. */
+  public async startReading(): Promise<void> {
+    if (this.active === undefined) {
+      return;
+    }
+    this.panel = "step";
     await this.showCurrentStep();
   }
 
   /**
    * Goes to a step, revealing it and its detail.
-   *
-   * Ancestors are opened so a step reached from search or a code lens is visible at all.
-   * The step itself is opened too, because choosing a step means reading it and its
-   * children are part of that — the same thing `next` does on the way past. Folding a
-   * step away again is what the disclosure control is for.
    */
   public async selectStep(stepId: string): Promise<void> {
     for (const ancestor of ancestorsOf(this.steps(), stepId)) {
@@ -153,19 +286,13 @@ export class WalkthroughPlayer implements vscode.Disposable {
     if (this.hasChildren(stepId)) {
       this.expanded.add(stepId);
     }
+    this.panel = "step";
     await this.moveTo(stepId);
   }
 
-  /**
-   * Handles a click on a step's row.
-   *
-   * The first click opens the step and reads it; clicking the step already in front of
-   * the reader folds it away again. Only a click behaves this way. A code lens, the
-   * search, or a command still reveals and never folds, because collapsing something
-   * the reader was not already looking at would undo work they did not ask about.
-   */
+  /** Handles a click on a step's row. */
   public async activateStep(stepId: string): Promise<void> {
-    const isCurrent = this.currentStep()?.id === stepId;
+    const isCurrent = this.panel === "step" && this.currentStep()?.id === stepId;
     if (isCurrent && this.expanded.has(stepId) && this.hasChildren(stepId)) {
       await this.toggleStep(stepId);
       return;
@@ -185,14 +312,12 @@ export class WalkthroughPlayer implements vscode.Disposable {
     await this.showCurrentStep();
   }
 
-  /**
-   * Moves to the next step the reader should see.
-   *
-   * A closed parent is opened rather than stepped over. Next means "keep reading", and
-   * skipping the detail would leave every level below the configured depth unreachable
-   * without a mouse. Opening first means the next index lands on the first child.
-   */
+  /** Moves to the next step the reader should see. */
   public async next(): Promise<void> {
+    if (this.panel === "overview") {
+      await this.startReading();
+      return;
+    }
     const current = this.currentStep();
     if (current !== undefined && !this.expanded.has(current.id) && this.hasChildren(current.id)) {
       this.expanded.add(current.id);
@@ -211,6 +336,9 @@ export class WalkthroughPlayer implements vscode.Disposable {
   }
 
   public async previous(): Promise<void> {
+    if (this.panel === "overview") {
+      return;
+    }
     this.index = Math.max(this.index - 1, 0);
     await this.showCurrentStep();
   }
@@ -219,16 +347,9 @@ export class WalkthroughPlayer implements vscode.Disposable {
     await this.setMode(this.mode === "graph" ? "file" : "graph");
   }
 
-  /**
-   * Opens or closes one step's children.
-   *
-   * Closing the step the reader is on would leave the cursor pointing at something no
-   * longer displayed, so the selection moves up to the step being closed.
-   */
+  /** Opens or closes one step's children. */
   public async toggleStep(stepId: string): Promise<void> {
     if (this.expanded.has(stepId)) {
-      // Read the cursor before collapsing: afterwards the index points into a shorter
-      // list and would name whichever step happened to slide into its place.
       const current = this.currentStep()?.id;
       this.expanded.delete(stepId);
       if (current !== undefined && ancestorsOf(this.steps(), current).includes(stepId)) {
@@ -272,7 +393,11 @@ export class WalkthroughPlayer implements vscode.Disposable {
       const position = this.order().indexOf(currentIdentifier);
       this.index = position < 0 ? 0 : position;
     }
-    await this.showCurrentStep();
+    if (this.panel === "step") {
+      await this.showCurrentStep();
+    } else {
+      this.emit();
+    }
   }
 
   /** Opens the before/after diff for the active step. */
@@ -281,7 +406,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     if (step === undefined || this.active === undefined) {
       return;
     }
-    if (step.previousText === undefined) {
+    if (step.previousText === undefined || step.path === undefined || step.anchor === undefined) {
       this.error = `“${step.title}” added new code, so there is nothing to compare it with.`;
       this.emit();
       return;
@@ -304,22 +429,306 @@ export class WalkthroughPlayer implements vscode.Disposable {
     await this.diffs.show(step, currentText);
   }
 
+  /**
+   * Opens any workspace-confined file and line cited in the remaining-files list or in a
+   * Q&A answer, without losing the reader's position in the walkthrough.
+   */
+  public async openFileAt(
+    relativePath: string,
+    startLine: number,
+    endLine?: number,
+  ): Promise<void> {
+    const root = this.active?.workspaceRoot ?? (await this.resolvePrimaryWorkspaceRoot());
+    if (root === undefined) {
+      return;
+    }
+    try {
+      const targetPath = await resolveWorkspaceFile(root, relativePath);
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(targetPath));
+      const editor = await vscode.window.showTextDocument(document, {
+        preview: true,
+        preserveFocus: false,
+      });
+      const clampedStart = Math.max(1, Math.min(startLine, Math.max(1, document.lineCount)));
+      const clampedEnd = Math.max(
+        clampedStart,
+        Math.min(endLine ?? clampedStart, Math.max(1, document.lineCount)),
+      );
+      const range = lineRange(document, clampedStart, clampedEnd);
+      editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    } catch (error) {
+      this.error = `Cannot open ${relativePath}: ${errorMessage(error)}`;
+      this.emit();
+    }
+  }
+
+  /** Re-focuses the active code block after browsing cited files or definitions. */
+  public async returnToCurrentStep(): Promise<void> {
+    if (this.active === undefined) {
+      return;
+    }
+    this.panel = "step";
+    await this.showCurrentStep();
+  }
+
+  /** Generates a core-narrative branch diff walkthrough via the user's local agent CLI. */
+  public async explainCurrentBranch(options: ExplainBranchOptions = {}): Promise<void> {
+    if (this.generation.running) {
+      return;
+    }
+    const root = await this.resolvePrimaryWorkspaceRoot();
+    if (root === undefined) {
+      this.generation = { running: false, error: messagesFor(vscode.env.language).noGitRepo };
+      this.emit();
+      return;
+    }
+    const branchInfo = await this.refreshBranchInfo();
+    if (!branchInfo.isGitRepo) {
+      this.generation = { running: false, error: messagesFor(vscode.env.language).noGitRepo };
+      this.emit();
+      return;
+    }
+
+    const baseRef = options.baseRef ?? branchInfo.defaultBaseRef;
+    const includeWorkingTree = options.includeWorkingTree ?? true;
+    const style = options.style ?? configuredBranchStyle();
+    const preferredAgent = configuredPreferredAgent();
+    const language = vscode.env.language;
+    const beforeIds = new Set(this.sessions.map((session) => session.walkthrough.id));
+    const controller = new AbortController();
+    this.generationController = controller;
+    this.generation = {
+      running: true,
+      stage: messagesFor(language).generatingTitle,
+      ...(baseRef === undefined ? {} : { baseRef }),
+      startedAt: Date.now(),
+    };
+    this.emit();
+
+    const executeBranch =
+      this.deps.runBranch ??
+      ((workspaceRoot, promptOptions, callbacks) =>
+        runBranchWalkthrough(workspaceRoot, promptOptions, callbacks));
+
+    try {
+      await executeBranch(
+        root,
+        {
+          ...(baseRef === undefined ? {} : { baseRef }),
+          includeWorkingTree,
+          style,
+          language,
+          preferredAgent,
+        },
+        {
+          signal: controller.signal,
+          onAgentSelected: (agent) => {
+            this.generation = { ...this.generation, agent };
+            this.emit();
+          },
+        },
+      );
+      await this.refresh();
+      const published = this.sessions.find((session) => !beforeIds.has(session.walkthrough.id));
+      this.generation = { running: false };
+      if (published !== undefined) {
+        await this.select(published.walkthrough.id);
+      } else {
+        this.generation = {
+          running: false,
+          error: language.toLowerCase().startsWith("zh")
+            ? "Agent 已结束运行，但没有发布新的分支讲解。请确认已运行「配置 Agent 集成」且当前分支存在改动。"
+            : "The agent finished without publishing a new walkthrough. Confirm Setup Agent Integrations was run and that this branch has changes.",
+        };
+        this.emit();
+      }
+    } catch (error) {
+      const canceled = controller.signal.aborted;
+      this.generation = canceled ? { running: false } : { running: false, error: errorMessage(error) };
+      this.output.warn(`Branch walkthrough generation stopped: ${errorMessage(error)}`);
+      this.emit();
+    } finally {
+      if (this.generationController === controller) {
+        this.generationController = undefined;
+      }
+    }
+  }
+
+  /** Cancels an in-flight branch walkthrough generation. */
+  public cancelGeneration(): void {
+    this.generationController?.abort();
+    this.generationController = undefined;
+    this.generation = { running: false };
+    this.emit();
+  }
+
+  /** Moves focus to the ask input for a given step or the overview. */
+  public async focusAsk(targetId: string, prefill?: string): Promise<void> {
+    if (this.active === undefined) {
+      return;
+    }
+    if (targetId === OVERVIEW_TARGET_ID) {
+      this.panel = "overview";
+    } else {
+      await this.selectStep(targetId);
+    }
+    this.pendingAskTargetId = targetId;
+    this.pendingAskPrefill = prefill;
+    this.emit();
+  }
+
+  /** Sends a read-only follow-up question to the user's local agent CLI. */
+  public async askQuestion(
+    targetId: string,
+    rawQuestion: string,
+    selection: AskSelectionContext = {},
+  ): Promise<void> {
+    const question = rawQuestion.trim();
+    if (question.length === 0 || this.active === undefined || this.ask.running) {
+      return;
+    }
+    const walkthrough = this.active.walkthrough;
+    const workspaceRoot = this.active.workspaceRoot;
+    const step =
+      targetId === OVERVIEW_TARGET_ID
+        ? undefined
+        : walkthrough.steps.find((candidate) => candidate.id === targetId);
+    if (targetId !== OVERVIEW_TARGET_ID && step === undefined) {
+      return;
+    }
+
+    const userMessage = {
+      id: randomUUID(),
+      role: "user" as const,
+      text: question,
+      createdAt: new Date().toISOString(),
+    };
+    const priorHistory = this.threads.targets[targetId]?.messages ?? [];
+    this.threads = appendThreadMessage(this.threads, targetId, userMessage);
+    await saveThreads(workspaceRoot, this.threads);
+
+    const controller = new AbortController();
+    this.askController = controller;
+    this.pendingAskTargetId = undefined;
+    this.pendingAskPrefill = undefined;
+    this.ask = { targetId, running: true };
+    this.emit();
+
+    const codeSnippet =
+      selection.selectionCode ?? (step === undefined ? undefined : await this.readStepCode(workspaceRoot, step));
+    const breadcrumbs =
+      step === undefined
+        ? []
+        : ancestorsOf(walkthrough.steps, step.id)
+            .reverse()
+            .map((id) => walkthrough.steps.find((candidate) => candidate.id === id)?.title ?? id);
+
+    const executeQuestion =
+      this.deps.runQuestion ??
+      ((root, promptOptions, callbacks) => runFollowUpQuestion(root, promptOptions, callbacks));
+
+    try {
+      const response = await executeQuestion(
+        workspaceRoot,
+        {
+          walkthrough,
+          ...(step === undefined ? {} : { step }),
+          breadcrumbs,
+          ...(codeSnippet === undefined ? {} : { codeSnippet }),
+          ...(selection.selectionPath === undefined
+            ? {}
+            : { selectionPath: selection.selectionPath }),
+          ...(selection.selectionRange === undefined
+            ? {}
+            : { selectionRange: selection.selectionRange }),
+          history: priorHistory,
+          question,
+          language: vscode.env.language,
+          preferredAgent: configuredPreferredAgent(),
+        },
+        { signal: controller.signal },
+      );
+      const reply = response.text.trim();
+      if (reply.length > 0) {
+        this.threads = appendThreadMessage(this.threads, targetId, {
+          id: randomUUID(),
+          role: "assistant",
+          text: reply,
+          createdAt: new Date().toISOString(),
+          agent: response.agent,
+        });
+        await saveThreads(workspaceRoot, this.threads);
+      }
+      this.ask = { targetId, running: false };
+    } catch (error) {
+      const canceled = controller.signal.aborted;
+      this.ask = canceled
+        ? { targetId, running: false }
+        : { targetId, running: false, error: errorMessage(error) };
+      this.output.warn(`Follow-up question failed: ${errorMessage(error)}`);
+    } finally {
+      if (this.askController === controller) {
+        this.askController = undefined;
+      }
+      this.emit();
+    }
+  }
+
+  /** Cancels an in-flight follow-up question. */
+  public cancelAsk(): void {
+    this.askController?.abort();
+    this.askController = undefined;
+    this.ask = { running: false };
+    this.emit();
+  }
+
+  /** Pins or unpins an answer message as a durable note on the step. */
+  public async togglePin(targetId: string, messageId: string): Promise<void> {
+    if (this.active === undefined) {
+      return;
+    }
+    this.threads = toggleMessagePin(this.threads, targetId, messageId);
+    await saveThreads(this.active.workspaceRoot, this.threads);
+    this.emit();
+  }
+
+  /** Toggles whether a step is flagged as needing follow-up during review. */
+  public async toggleFlagQuestion(targetId: string): Promise<void> {
+    if (this.active === undefined) {
+      return;
+    }
+    const current = this.threads.targets[targetId]?.reviewState ?? "unread";
+    const nextState = current === "question" ? "read" : "question";
+    this.threads = withReviewState(this.threads, targetId, nextState);
+    await saveThreads(this.active.workspaceRoot, this.threads);
+    this.emit();
+  }
+
+  /** Exports all flagged steps and Q&A threads of the active walkthrough as Markdown. */
+  public exportReviewMarkdown(): string | undefined {
+    if (this.active === undefined) {
+      return undefined;
+    }
+    return buildReviewMarkdown(this.active.walkthrough, this.threads, vscode.env.language);
+  }
+
   public async deleteActive(): Promise<void> {
     if (this.active === undefined) {
       return;
     }
+    const { workspaceRoot, walkthrough } = this.active;
     await this.store.delete(this.active);
+    await deleteThreads(workspaceRoot, walkthrough.id);
     this.active = undefined;
     this.index = 0;
+    this.inlineDiff = [];
+    this.threads = EMPTY_THREADS;
     this.clearDecorations();
     await this.refresh();
     this.emit();
   }
 
-  /**
-   * Resolves every step that points into one document, so that code lenses can be
-   * attached to the code rather than only to the sidebar.
-   */
+  /** Resolves every anchored step that points into one document for CodeLens. */
   public locateSteps(documentPath: string, text: string): LocatedStep[] {
     const walkthrough = this.active?.walkthrough;
     const root = this.active?.workspaceRoot;
@@ -330,7 +739,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const activeIdentifier = this.currentStep()?.id;
     const located: LocatedStep[] = [];
     for (const step of walkthrough.steps) {
-      if (!step.targetAvailable) {
+      if (!step.targetAvailable || step.path === undefined || step.anchor === undefined) {
         continue;
       }
       if (path.resolve(root, ...step.path.split("/")) !== path.resolve(documentPath)) {
@@ -345,7 +754,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
         position: order.indexOf(step.id) + 1,
         startLine: resolved.startLine,
         endLine: resolved.endLine,
-        active: step.id === activeIdentifier,
+        active: this.panel === "step" && step.id === activeIdentifier,
       });
     }
     return located.sort((left, right) => left.startLine - right.startLine);
@@ -356,6 +765,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const stale = staleCompanion(walkthrough?.companionVersion, VERSION);
     const step = this.currentStep();
     const steps = this.stepSummaries();
+    const messages = messagesFor(vscode.env.language);
     return {
       sessions: this.sessions.map(
         (session): SessionSummary => ({
@@ -365,6 +775,12 @@ export class WalkthroughPlayer implements vscode.Disposable {
           createdAt: session.walkthrough.createdAt,
           stepCount: session.walkthrough.steps.length,
           agent: session.walkthrough.agent.kind,
+          ...(session.walkthrough.branchScope === undefined
+            ? {}
+            : {
+                branch: session.walkthrough.branchScope.branch,
+                baseRef: session.walkthrough.branchScope.baseRef,
+              }),
         }),
       ),
       ...(walkthrough === undefined
@@ -373,24 +789,43 @@ export class WalkthroughPlayer implements vscode.Disposable {
             activeSessionId: walkthrough.id,
             title: walkthrough.title,
             summary: walkthrough.summary,
+            ...(walkthrough.overview === undefined ? {} : { overview: walkthrough.overview }),
+            ...(walkthrough.branchScope === undefined
+              ? {}
+              : { branchScope: walkthrough.branchScope }),
             goal: walkthrough.task.goal,
             agent: walkthrough.agent.kind,
           }),
       kind: walkthrough?.kind ?? "change",
+      panel: this.panel,
       mode: this.mode,
       ...(step === undefined ? {} : { step }),
       stepNumber: step === undefined ? 0 : this.index + 1,
       stepCount: this.order().length,
+      breadcrumbs: step === undefined ? [] : this.breadcrumbsFor(step.id),
+      chapterChildren: step === undefined ? [] : this.childrenOf(step.id),
+      inlineDiff: this.inlineDiff,
       steps,
-      groups: groupByFile(steps),
+      groups: groupByFile(steps, messages.chaptersGroup),
       graph: this.graph(steps),
       stale: this.stale,
       relocated: this.relocated,
-      canShowDiff: step?.previousText !== undefined,
+      canShowDiff: step?.previousText !== undefined && step.path !== undefined,
       degradedBaseline: walkthrough?.degradedBaseline ?? false,
       ...(stale === undefined ? {} : { staleCompanion: stale }),
       uncoveredHunks: walkthrough?.uncoveredHunks ?? [],
+      uncoveredFiles: groupUncoveredFiles(walkthrough?.uncoveredHunks ?? []),
       excludedChanges: walkthrough?.excludedChanges ?? [],
+      branchInfo: this.branchInfo,
+      generation: this.generation,
+      ask: this.ask,
+      threads: this.threads.targets,
+      ...(this.pendingAskTargetId === undefined
+        ? {}
+        : { pendingAskTargetId: this.pendingAskTargetId }),
+      ...(this.pendingAskPrefill === undefined
+        ? {}
+        : { pendingAskPrefill: this.pendingAskPrefill }),
       ...(this.error === undefined ? {} : { error: this.error }),
     };
   }
@@ -399,16 +834,46 @@ export class WalkthroughPlayer implements vscode.Disposable {
     if (this.refreshTimer !== undefined) {
       clearInterval(this.refreshTimer);
     }
+    this.generationController?.abort();
+    this.askController?.abort();
     this.watcher?.dispose();
     this.clearDecorations();
     this.stateEmitter.dispose();
     this.publishEmitter.dispose();
   }
 
+  private async resolvePrimaryWorkspaceRoot(): Promise<string | undefined> {
+    if (this.active !== undefined) {
+      return this.active.workspaceRoot;
+    }
+    const roots = await candidateRoots();
+    return roots.at(-1) ?? roots[0];
+  }
+
+  private async readStepCode(
+    workspaceRoot: string,
+    step: WalkthroughStep,
+  ): Promise<string | undefined> {
+    if (!step.targetAvailable || step.path === undefined || step.anchor === undefined) {
+      return undefined;
+    }
+    try {
+      const targetPath = await resolveWorkspaceFile(workspaceRoot, step.path);
+      const text = await fs.readFile(targetPath, "utf8");
+      const resolved = resolveAnchor(text, step.anchor);
+      return sliceLines(
+        text,
+        resolved?.startLine ?? step.anchor.startLine,
+        resolved?.endLine ?? step.anchor.endLine,
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
   private announceNewSessions(): void {
     const identifiers = new Set(this.sessions.map((session) => session.walkthrough.id));
     if (!this.started) {
-      // The first load is the existing backlog, not something published just now.
       this.started = true;
       this.known = identifiers;
       return;
@@ -425,9 +890,16 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.stale = false;
     this.relocated = false;
     this.error = undefined;
+    this.inlineDiff = [];
     this.clearDecorations();
     const step = this.currentStep();
     if (step === undefined || this.active === undefined) {
+      this.emit();
+      return;
+    }
+    await this.markStepVisited(step.id);
+    if (step.path === undefined || step.anchor === undefined) {
+      // Conceptual chapter step: displays chapter design & children without jumping to a file.
       this.emit();
       return;
     }
@@ -447,6 +919,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
         this.emit();
         return;
       }
+      const currentSlice = sliceLines(document.getText(), resolved.startLine, resolved.endLine);
+      this.inlineDiff = computeInlineDiff(step.previousText, currentSlice);
       const editor = await vscode.window.showTextDocument(document, {
         preview: false,
         preserveFocus: false,
@@ -455,9 +929,6 @@ export class WalkthroughPlayer implements vscode.Disposable {
       const hover = new vscode.MarkdownString();
       hover.appendMarkdown(`**${escapeMarkdown(step.title)}**\n\n`);
       hover.appendText(step.explanation);
-      // A block usually contains more than the lines that changed. Marking the block
-      // neutrally and the changed runs in their diff color shows the change in place,
-      // so finding it no longer means opening the comparison.
       const changed =
         step.changeKind === "context"
           ? []
@@ -497,25 +968,67 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.emit();
   }
 
+  private async markStepVisited(stepId: string): Promise<void> {
+    if (this.active === undefined) {
+      return;
+    }
+    const current = this.threads.targets[stepId]?.reviewState ?? "unread";
+    if (current !== "unread") {
+      return;
+    }
+    this.threads = withReviewState(this.threads, stepId, "read");
+    try {
+      await saveThreads(this.active.workspaceRoot, this.threads);
+    } catch (error) {
+      this.output.warn(`Cannot persist review state: ${errorMessage(error)}`);
+    }
+  }
+
+  private breadcrumbsFor(stepId: string): StepBreadcrumb[] {
+    const steps = this.steps();
+    return ancestorsOf(steps, stepId)
+      .reverse()
+      .flatMap((id) => {
+        const match = steps.find((candidate) => candidate.id === id);
+        return match === undefined ? [] : [{ id: match.id, title: match.title }];
+      });
+  }
+
+  private childrenOf(stepId: string): ChapterChildSummary[] {
+    return this.steps()
+      .filter((candidate) => candidate.parentId === stepId)
+      .map((child) => ({
+        id: child.id,
+        title: child.title,
+        ...(child.path === undefined ? {} : { path: child.path }),
+        ...(child.anchor === undefined ? {} : { startLine: child.anchor.startLine }),
+        ...(child.role === undefined ? {} : { role: child.role }),
+        changeKind: child.changeKind,
+      }));
+  }
+
   private stepSummaries(): StepSummary[] {
     const walkthrough = this.active?.walkthrough;
     if (walkthrough === undefined) {
       return [];
     }
-    const activeIdentifier = this.currentStep()?.id;
+    const activeIdentifier = this.panel === "step" ? this.currentStep()?.id : undefined;
     return this.order().flatMap((identifier, position) => {
       const step = walkthrough.steps.find((candidate) => candidate.id === identifier);
       if (step === undefined) {
         return [];
       }
       const hasChildren = this.hasChildren(step.id);
+      const thread = this.threads.targets[step.id];
       return [
         {
           id: step.id,
           position: position + 1,
           title: step.title,
-          path: step.path,
-          startLine: step.anchor.startLine,
+          ...(step.path === undefined ? {} : { path: step.path }),
+          ...(step.anchor === undefined ? {} : { startLine: step.anchor.startLine }),
+          ...(step.role === undefined ? {} : { role: step.role }),
+          conceptual: step.anchor === undefined,
           changeKind: step.changeKind,
           hasDiff: step.previousText !== undefined,
           flowAfter: step.flowAfter,
@@ -523,6 +1036,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
           depth: step.depth,
           hasChildren,
           expanded: hasChildren && this.expanded.has(step.id),
+          messageCount: thread?.messages.length ?? 0,
+          reviewState: thread?.reviewState ?? "unread",
         },
       ];
     });
@@ -542,13 +1057,6 @@ export class WalkthroughPlayer implements vscode.Disposable {
     return this.active?.walkthrough.steps ?? [];
   }
 
-  /**
-   * The steps a reader can currently move between.
-   *
-   * Navigation follows what is displayed rather than everything published, so `Alt+]` on
-   * a collapsed step goes to the next sibling instead of descending into work the reader
-   * has chosen not to look at.
-   */
   private order(): readonly string[] {
     const walkthrough = this.active?.walkthrough;
     if (walkthrough === undefined) {
@@ -559,10 +1067,6 @@ export class WalkthroughPlayer implements vscode.Disposable {
     return visibleOrder(published, depths, this.expanded);
   }
 
-  /**
-   * Lays out the graph only for the view that draws it. Every navigation emits state,
-   * and the layout is worthless to the two list views.
-   */
   private graph(steps: readonly StepSummary[]): StepGraph {
     if (this.mode !== "graph") {
       return EMPTY_GRAPH;
@@ -589,6 +1093,33 @@ export class WalkthroughPlayer implements vscode.Disposable {
   }
 }
 
+function shouldStartOnOverview(walkthrough: {
+  readonly kind: string;
+  readonly overview?: unknown;
+}): boolean {
+  return walkthrough.kind === "branch" || walkthrough.overview !== undefined;
+}
+
+function configuredPreferredAgent(): PreferredAgent {
+  const value = vscode.workspace
+    .getConfiguration("agentCodeWalk")
+    .get<string>("preferredAgent", "auto");
+  if (value === "claude-code" || value === "codex" || value === "opencode") {
+    return value;
+  }
+  return "auto";
+}
+
+function configuredBranchStyle(): BranchWalkthroughStyle {
+  const value = vscode.workspace
+    .getConfiguration("agentCodeWalk")
+    .get<string>("branchWalkthroughStyle", "core");
+  if (value === "review" || value === "onboarding") {
+    return value;
+  }
+  return "core";
+}
+
 /** A 1-based inclusive run of lines in the document currently on screen. */
 export interface LineSpan {
   readonly startLine: number;
@@ -597,17 +1128,6 @@ export interface LineSpan {
 
 /**
  * The parts of a step's block that the task actually changed.
- *
- * Hunks are recorded in the coordinates the file had at publication, so each one is
- * shifted by however far the anchor has since moved before being clipped to the block.
- * Touching runs are merged, because two decorations that meet render as one band anyway
- * and the editor should not be asked to draw the seam.
- *
- * @param hunks Every changed hunk in the walkthrough, across all files.
- * @param path The step's workspace-relative path.
- * @param anchor Where the block started when it was published.
- * @param block Where the block starts and ends now, after resolution.
- * @returns Disjoint spans inside the block, in ascending order.
  */
 export function changedRangesWithin(
   hunks: readonly ChangeHunk[],
@@ -640,18 +1160,48 @@ export function changedRangesWithin(
   return merged;
 }
 
-/** Groups the ordered steps by file while preserving their order of first appearance. */
-export function groupByFile(steps: readonly StepSummary[]): StepGroup[] {
-  const groups = new Map<string, StepSummary[]>();
+/** Groups the ordered steps by file while keeping conceptual chapters in a clean header group. */
+export function groupByFile(
+  steps: readonly StepSummary[],
+  chaptersLabel = "Design chapters",
+): StepGroup[] {
+  const groups = new Map<string, { conceptual: boolean; steps: StepSummary[] }>();
   for (const step of steps) {
-    const existing = groups.get(step.path);
+    const key = step.path ?? chaptersLabel;
+    const conceptual = step.path === undefined;
+    const existing = groups.get(key);
     if (existing === undefined) {
-      groups.set(step.path, [step]);
+      groups.set(key, { conceptual, steps: [step] });
     } else {
-      existing.push(step);
+      existing.steps.push(step);
     }
   }
-  return [...groups].map(([groupPath, groupSteps]) => ({ path: groupPath, steps: groupSteps }));
+  return [...groups].map(([groupPath, entry]) => ({
+    path: groupPath,
+    ...(entry.conceptual ? { conceptual: true } : {}),
+    steps: entry.steps,
+  }));
+}
+
+/** Collapses uncovered hunks by file for the on-demand branch diff inventory. */
+export function groupUncoveredFiles(hunks: readonly ChangeHunk[]): UncoveredFileGroup[] {
+  const files = new Map<string, { hunkCount: number; firstLine: number }>();
+  for (const hunk of hunks) {
+    const existing = files.get(hunk.path);
+    if (existing === undefined) {
+      files.set(hunk.path, { hunkCount: 1, firstLine: hunk.startLine });
+    } else {
+      files.set(hunk.path, {
+        hunkCount: existing.hunkCount + 1,
+        firstLine: Math.min(existing.firstLine, hunk.startLine),
+      });
+    }
+  }
+  return [...files].map(([filePath, meta]) => ({
+    path: filePath,
+    hunkCount: meta.hunkCount,
+    firstLine: meta.firstLine,
+  }));
 }
 
 function lineRange(

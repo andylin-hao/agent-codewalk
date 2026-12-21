@@ -34,14 +34,16 @@ the explanation, and the baseline and walkthrough data stay on your machine.
 
 ## What you get
 
-- A dependency graph for following the order code runs, plus a complete file-grouped view
-- Nested high-level steps that open into focused implementation detail
-- Theme-aware highlights for added, modified, deleted, renamed, and contextual code
-- A before/after comparison for steps that replaced existing text
-- CodeLens, status bar, keyboard, sidebar, and searchable step navigation
-- Safe relocation when code moves, with an explicit stale state when the target is
-  ambiguous
-- English and Simplified Chinese interface text that follows the editor language
+- One-click **Explain current branch** in the sidebar and Source Control toolbar, running your
+  locally installed agent CLI in read-only mode on demand (zero idle token overhead)
+- A top-down **Overview** landing page with problem statement, overall design, key takeaways,
+  and a clickable local architecture diagram before stepping into code blocks
+- Conceptual chapters, breadcrumbs, narrative role badges, compact inline diffs, and full
+  before/after comparisons against the branch merge base
+- Built-in follow-up Q&A on the overview, every step card, CodeLens (**Ask**), and editor
+  selections, with clickable `path:line` citations and local note persistence
+- A dependency graph and file-grouped view with safe anchor relocation and English /
+  Simplified Chinese localization
 
 ## Install
 
@@ -129,10 +131,10 @@ bar. Select **Compare with before** when a modified step has baseline text avail
 
 ## When a walkthrough is produced
 
-By default the agent publishes one after every code change. Set `agentCodeWalk.trigger` to
-`manual` and it publishes only when you ask, which suits a workspace where most changes
-are routine. Asking an agent to explain existing code works either way, since that is
-already a request.
+By default `agentCodeWalk.trigger` is `manual`: everyday agent coding runs with zero
+walkthrough hook overhead, and you click **Explain current branch** (or ask your agent
+explicitly) whenever you want a walkthrough. Set `agentCodeWalk.trigger` to `auto` if you
+want every code change to publish one automatically.
 
 Restart an active agent session after changing this, so it picks up the new instructions.
 

@@ -407,23 +407,22 @@ describe("WalkthroughPlayer", () => {
     expect(lastRanges(editorFor("src/lib.rs"), contextDecoration)).toEqual([[2, 2]]);
   });
 
-  it("opens two levels by default, and closes one on request", async () => {
+  it("opens one level by default, and opens children on request", async () => {
     await publishNestedSession();
     await player.openLatest();
 
+    expect(player.getState().steps.map((step) => step.id)).toEqual(["ready", "caller"]);
+    await player.toggleStep("ready");
     expect(player.getState().steps.map((step) => step.id)).toEqual([
       "ready",
       "ready-body",
       "caller",
     ]);
-    await player.toggleStep("ready");
-    expect(player.getState().steps.map((step) => step.id)).toEqual(["ready", "caller"]);
   });
 
   it("opens a closed step rather than stepping over its detail", async () => {
     await publishNestedSession();
     await player.openLatest();
-    await player.toggleStep("ready");
     expect(player.getState().step?.id).toBe("ready");
 
     await player.next();
@@ -561,7 +560,6 @@ describe("WalkthroughPlayer", () => {
   it("counts the hidden children of a closed step", async () => {
     await publishNestedSession();
     await player.openLatest();
-    await player.toggleStep("ready");
 
     const node = player.getState().graph.nodes.find((entry) => entry.id === "ready");
     expect(node?.hasChildren).toBe(true);
@@ -573,7 +571,6 @@ describe("WalkthroughPlayer", () => {
     await publishNestedSession();
     await player.openLatest();
 
-    await player.toggleStep("ready");
     await player.expandAll();
     expect(player.getState().steps).toHaveLength(3);
     await player.collapseAll();
@@ -832,17 +829,237 @@ describe("WalkthroughPlayer", () => {
       { timeout: 8_000 },
     );
   });
+
+  it("opens branch walkthroughs on the overview panel and navigates conceptual chapters cleanly", async () => {
+    const walkthrough = buildWalkthrough(
+      workspace.workspaceRoot,
+      [
+        buildStep({
+          id: "ch-core",
+          role: "chapter",
+          title: "1. Readiness API",
+          explanation: "Explains the design before diving into code.",
+        }),
+        buildStep({
+          id: "ready",
+          parentId: "ch-core",
+          depth: 1,
+          role: "core",
+          path: "src/lib.rs",
+          startLine: 1,
+          endLine: 3,
+          text: "pub fn ready() -> bool {\n    true\n}",
+          title: "Expose readiness",
+          previousText: "pub fn ready() -> bool {\n    false\n}",
+        }),
+      ],
+      {
+        id: "branch-1",
+        kind: "branch",
+        overview: {
+          problem: "No readiness check existed.",
+          design: "Add ready() in src/lib.rs.",
+          takeaways: ["Simple pure boolean."],
+        },
+        uncoveredHunks: [{ path: "src/main.rs", startLine: 2, endLine: 2, kind: "modify" }],
+      },
+    );
+    await writeSession(workspace.dataDirectory, workspace.workspaceRoot, walkthrough);
+    await player.openLatest();
+
+    expect(player.getState().panel).toBe("overview");
+    expect(player.getState().uncoveredFiles).toEqual([
+      { path: "src/main.rs", hunkCount: 1, firstLine: 2 },
+    ]);
+    expect(mockState.visibleTextEditors).toHaveLength(0);
+
+    await player.startReading();
+    expect(player.getState().panel).toBe("step");
+    expect(player.getState().step?.id).toBe("ch-core");
+    expect(player.getState().stale).toBe(false);
+    expect(player.getState().chapterChildren).toHaveLength(1);
+
+    await player.next();
+    expect(player.getState().step?.id).toBe("ready");
+    expect(player.getState().breadcrumbs).toEqual([{ id: "ch-core", title: "1. Readiness API" }]);
+    expect(player.getState().inlineDiff.length).toBeGreaterThan(0);
+
+    await player.openFileAt("src/main.rs", 2);
+    expect(editorFor("src/main.rs")).toBeDefined();
+    await player.returnToCurrentStep();
+    expect(player.getState().step?.id).toBe("ready");
+  });
+
+  it("generates a branch walkthrough via local CLI and answers follow-up questions with persistence", async () => {
+    const customPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectBranch: () =>
+          Promise.resolve({
+            isGitRepo: true,
+            branch: "feat/demo",
+            defaultBaseRef: "main",
+            baseCandidates: ["main", "HEAD"],
+            dirtyFileCount: 0,
+          }),
+        runBranch: async (_root, _opts, callbacks) => {
+          callbacks.onAgentSelected("claude-code");
+          const created = buildWalkthrough(
+            workspace.workspaceRoot,
+            [
+              buildStep({
+                id: "ready",
+                path: "src/lib.rs",
+                startLine: 1,
+                endLine: 3,
+                text: "pub fn ready() -> bool {\n    true\n}",
+                title: "Expose readiness",
+              }),
+            ],
+            { id: "generated-branch", kind: "branch" },
+          );
+          await writeSession(workspace.dataDirectory, workspace.workspaceRoot, created);
+          return { agent: "claude-code", text: "Published." };
+        },
+        runQuestion: () =>
+          Promise.resolve({
+            agent: "claude-code",
+            text: "See src/main.rs:2 for the caller.",
+          }),
+      },
+    );
+
+    await customPlayer.explainCurrentBranch({ baseRef: "main" });
+    expect(customPlayer.getState().activeSessionId).toBe("generated-branch");
+    expect(customPlayer.getState().panel).toBe("overview");
+
+    await customPlayer.askQuestion("ready", "Who calls this?");
+    const messages = customPlayer.getState().threads.ready?.messages ?? [];
+    expect(messages).toHaveLength(2);
+    expect(messages[1]?.text).toContain("src/main.rs:2");
+
+    await customPlayer.togglePin("ready", messages[1]?.id ?? "");
+    expect(customPlayer.getState().threads.ready?.messages[1]?.pinned).toBe(true);
+
+    await customPlayer.toggleFlagQuestion("ready");
+    expect(customPlayer.getState().threads.ready?.reviewState).toBe("question");
+
+    const exported = customPlayer.exportReviewMarkdown();
+    expect(exported).toContain("Who calls this?");
+    expect(exported).toContain("pinned");
+
+    customPlayer.dispose();
+  });
+
+  it("handles branch generation errors, missing publications, cancellation, and ask edge cases", async () => {
+    mockState.configuration.set("agentCodeWalk.preferredAgent", "codex");
+    mockState.configuration.set("agentCodeWalk.branchWalkthroughStyle", "review");
+
+    const nonGitPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      { inspectBranch: () => Promise.resolve({ isGitRepo: false, baseCandidates: [], dirtyFileCount: 0 }) },
+    );
+    await nonGitPlayer.explainCurrentBranch();
+    expect(nonGitPlayer.getState().generation.error).toContain("Git repository");
+    nonGitPlayer.dispose();
+
+    const silentPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectBranch: () =>
+          Promise.resolve({
+            isGitRepo: true,
+            branch: "feat/x",
+            defaultBaseRef: "main",
+            baseCandidates: ["main"],
+            dirtyFileCount: 0,
+          }),
+        runBranch: () => Promise.resolve({ agent: "codex", text: "done" }),
+        runQuestion: () => Promise.reject(new Error("cli offline")),
+      },
+    );
+    await silentPlayer.explainCurrentBranch();
+    expect(silentPlayer.getState().generation.error).toContain("without publishing");
+
+    // Failed runBranch surfaces the error
+    const failingPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectBranch: () =>
+          Promise.resolve({
+            isGitRepo: true,
+            branch: "feat/x",
+            defaultBaseRef: "main",
+            baseCandidates: ["main"],
+            dirtyFileCount: 0,
+          }),
+        runBranch: () => Promise.reject(new Error("boom")),
+        runQuestion: () => Promise.reject(new Error("ask failed")),
+      },
+    );
+    await failingPlayer.explainCurrentBranch();
+    expect(failingPlayer.getState().generation.error).toBe("boom");
+    failingPlayer.cancelGeneration();
+    expect(failingPlayer.getState().generation.running).toBe(false);
+
+    // Overview navigation, focusAsk, ask failure, cancelAsk, and openFileAt confinement
+    await publishTwoStepSession();
+    await failingPlayer.openLatest();
+    await failingPlayer.showOverview();
+    await failingPlayer.previous();
+    expect(failingPlayer.getState().panel).toBe("overview");
+    await failingPlayer.setMode("file");
+    expect(failingPlayer.getState().panel).toBe("overview");
+    await failingPlayer.next();
+    expect(failingPlayer.getState().panel).toBe("step");
+
+    await failingPlayer.focusAsk("__overview__", "Check architecture?");
+    expect(failingPlayer.getState().panel).toBe("overview");
+    expect(failingPlayer.getState().pendingAskPrefill).toBe("Check architecture?");
+
+    await failingPlayer.askQuestion("__overview__", "   ");
+    await failingPlayer.askQuestion("missing-step", "Hello?");
+    await failingPlayer.askQuestion("__overview__", "What is the risk?");
+    expect(failingPlayer.getState().ask.error).toBe("ask failed");
+    failingPlayer.cancelAsk();
+    expect(failingPlayer.getState().ask.running).toBe(false);
+
+    await failingPlayer.openFileAt("../outside.rs", 1);
+    expect(failingPlayer.getState().error).toContain("Cannot open ../outside.rs");
+
+    silentPlayer.dispose();
+    failingPlayer.dispose();
+  });
 });
 
 describe("groupByFile", () => {
-  it("keeps the order in which files first appear", () => {
+  it("keeps the order in which files first appear and groups conceptual chapters separately", () => {
     const steps: StepSummary[] = [
-      summary("a", "src/one.rs", 1),
-      summary("b", "src/two.rs", 2),
-      summary("c", "src/one.rs", 3),
+      summary("ch", undefined, 1),
+      summary("a", "src/one.rs", 2),
+      summary("b", "src/two.rs", 3),
+      summary("c", "src/one.rs", 4),
     ];
-    expect(groupByFile(steps).map((group) => group.path)).toEqual(["src/one.rs", "src/two.rs"]);
-    expect(groupByFile(steps)[0]?.steps.map((step) => step.id)).toEqual(["a", "c"]);
+    const groups = groupByFile(steps, "Chapters");
+    expect(groups.map((group) => group.path)).toEqual(["Chapters", "src/one.rs", "src/two.rs"]);
+    expect(groups[0]?.conceptual).toBe(true);
+    expect(groups[1]?.steps.map((step) => step.id)).toEqual(["a", "c"]);
   });
 
   it("returns nothing for an empty walkthrough", () => {
@@ -850,13 +1067,13 @@ describe("groupByFile", () => {
   });
 });
 
-function summary(id: string, filePath: string, position: number): StepSummary {
+function summary(id: string, filePath: string | undefined, position: number): StepSummary {
   return {
     id,
     position,
     title: id,
-    path: filePath,
-    startLine: 1,
+    ...(filePath === undefined ? {} : { path: filePath, startLine: 1 }),
+    conceptual: filePath === undefined,
     changeKind: "modify",
     hasDiff: false,
     flowAfter: [],
@@ -864,5 +1081,7 @@ function summary(id: string, filePath: string, position: number): StepSummary {
     depth: 0,
     hasChildren: false,
     expanded: false,
+    messageCount: 0,
+    reviewState: "unread",
   };
 }

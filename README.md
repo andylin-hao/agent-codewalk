@@ -134,12 +134,30 @@ the setup command whenever you add another one.
 
 Work with your agent normally; you do not need a special prompt.
 
+### Walk through the current Git branch (on demand)
+
+Click **Explain current branch** in the Agent CodeWalk sidebar or Source Control toolbar
+(or run **Agent CodeWalk: Explain Branch Diff (Choose Base)...** to pick a base ref and
+narrative style). The extension invokes your locally installed Claude Code, Codex, or
+OpenCode CLI in read-only mode to inspect `merge-base(baseRef, HEAD)` and publish a pure
+core-narrative walkthrough:
+
+- Opens on an **Overview** page with the problem statement, overall design, key takeaways,
+  and a clickable architecture diagram.
+- Groups core logic under top-level conceptual chapters with breadcrumbs, role badges,
+  compact inline diffs, and full before/after comparisons against the branch merge base.
+- Lists remaining boilerplate or secondary changed files separately so they never crowd
+  out the core story.
+- Lets you ask read-only follow-up questions directly on the overview, any step, via
+  CodeLens (**Ask**), or on selected editor text (**Ask in Agent CodeWalk**), with
+  clickable `path:line` citations and local note persistence.
+
 ### Walk through a change
 
-Ask the agent to implement, fix, refactor, or document something. Immediately before its
-first file edit, the Agent CodeWalk skill records a lightweight baseline. After the agent
-verifies its work, it publishes a walkthrough whose steps collectively cover every text
-change.
+By default `agentCodeWalk.trigger` is `manual` so normal coding sessions pay zero
+walkthrough hook overhead. Ask explicitly for a walkthrough—or set
+`agentCodeWalk.trigger` to `auto`—and the skill records a lightweight baseline before the
+first file edit and publishes a complete change walkthrough after verification.
 
 Example prompts:
 
@@ -206,16 +224,16 @@ CodeLens, status bar, or search always opens the same anchored block in the edit
 The interface follows the editor language and currently includes English and Simplified
 Chinese.
 
-## Change and explanation walkthroughs
+## Walkthrough kinds
 
-| | Change | Explanation |
-| --- | --- | --- |
-| Best for | Work that modified files | Analysis, review, and code tours |
-| Publication path | `begin_task` → `publish_walkthrough` | `publish_explanation` |
-| Git baseline | Required for complete coverage | Not used |
-| Validation | Every text diff hunk must be explained | Every step must point at current code |
-| Highlight | Add, modify, delete, rename, or context | Neutral context |
-| Before/after diff | Available when text was replaced | Not applicable |
+| | Branch (on demand) | Change | Explanation |
+| --- | --- | --- | --- |
+| Best for | Understanding a Git branch or PR diff | Work that modified files in a task | Analysis, review, and code tours |
+| Publication path | `inspect_branch_diff` → `publish_branch_walkthrough` | `begin_task` → `publish_walkthrough` | `publish_explanation` |
+| Diff baseline | `merge-base(baseRef, HEAD)` | Recorded task baseline | Not used |
+| Validation | Pure core narrative; omitted hunks listed separately | Every text diff hunk must be explained | Every anchored step must point at current code |
+| Overview & chapters | Opens on Overview + diagram + conceptual chapters | Optional overview & nested steps | Optional overview & nested steps |
+| Before/after diff | Available against branch merge base | Available when text was replaced | Not applicable |
 
 A change walkthrough can include unchanged context when the reader needs to see a caller,
 contract, or dependency to understand the edit. Those steps use a quieter neutral
@@ -244,15 +262,11 @@ Most users do not need to change these values.
 
 `agentCodeWalk.trigger` chooses between two ways of working:
 
-- **`auto`** (default) — the agent records a baseline before its first edit and publishes
-  a walkthrough once it has verified the work. Every code change gets one.
-- **`manual`** — the agent publishes only when you ask. Nothing is recorded before an
-  edit unless you asked beforehand; if you ask afterwards, the walkthrough is marked as
-  having a degraded baseline because it can only infer what changed from the repository's
-  current state.
-
-Asking an agent to explain existing code works the same in both modes, since that is
-already a request.
+- **`manual`** (default) — normal coding sessions run with zero prompt-reminder hook
+  overhead. Generate branch walkthroughs on demand from the sidebar (**Explain current
+  branch**), or ask an agent explicitly for a change or explanation walkthrough.
+- **`auto`** — the agent records a baseline before its first edit and publishes a
+  walkthrough once it has verified the work.
 
 The setting is written to the companion's data directory, which is the only thing the
 editor and an agent-started companion share. The prompt reminder and the stop hook see a
@@ -261,8 +275,10 @@ restart an active session to change how it behaves.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `agentCodeWalk.trigger` | `auto` | Whether a walkthrough is published after every code change, or only when you ask |
-| `agentCodeWalk.initialDepth` | `2` | Number of nested levels expanded when a walkthrough opens |
+| `agentCodeWalk.trigger` | `manual` | On-demand walkthroughs with zero idle hook overhead (`manual`), or automatic after every code change (`auto`) |
+| `agentCodeWalk.preferredAgent` | `auto` | Local agent CLI used for one-click branch walkthroughs and follow-up Q&A (`auto`, `claude-code`, `codex`, `opencode`) |
+| `agentCodeWalk.branchWalkthroughStyle` | `core` | Default branch narrative style: `core`, `review`, or `onboarding` |
+| `agentCodeWalk.initialDepth` | `1` | Number of nested levels expanded when a walkthrough opens |
 | `agentCodeWalk.notifyOnPublish` | `true` | Show a notification when a new walkthrough arrives |
 | `agentCodeWalk.refreshInterval` | `4000` | Fallback polling interval in milliseconds when file watching is unavailable |
 | `agentCodeWalk.storagePath` | Platform data directory | Override where local sessions and the installed companion are stored |

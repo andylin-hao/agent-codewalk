@@ -30,19 +30,18 @@ async function readSettings(): Promise<unknown> {
 }
 
 describe("configuredTrigger", () => {
-  it("is automatic unless the reader chose otherwise", () => {
-    expect(configuredTrigger()).toBe("auto");
-  });
-
-  it("reads a manual choice", () => {
-    mockState.configuration.set("agentCodeWalk.trigger", "manual");
+  it("defaults to manual unless the reader opts into automatic", () => {
     expect(configuredTrigger()).toBe("manual");
   });
 
-  it("treats an unrecognized value as automatic", () => {
-    // Publishing nothing is the worse failure, so anything unexpected keeps walkthroughs.
-    mockState.configuration.set("agentCodeWalk.trigger", "later");
+  it("reads an automatic choice", () => {
+    mockState.configuration.set("agentCodeWalk.trigger", "auto");
     expect(configuredTrigger()).toBe("auto");
+  });
+
+  it("treats an unrecognized value as manual", () => {
+    mockState.configuration.set("agentCodeWalk.trigger", "later");
+    expect(configuredTrigger()).toBe("manual");
   });
 });
 

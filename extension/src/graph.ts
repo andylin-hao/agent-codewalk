@@ -9,14 +9,6 @@ const MAX_LANES = 8;
 /**
  * Lays the steps out as a vertical rail: one step per row, dependencies as lanes.
  *
- * A layered layout puts every independent step side by side, which reads well for six
- * steps and collapses for fifty — rows overflow sideways and titles shrink to nothing.
- * Stacking one step per row instead gives every title the full width and makes height,
- * not width, grow with the walkthrough. The lanes carry the structure the rows lose.
- *
- * Only the steps currently displayed are passed in, so a collapsed subtree contributes
- * neither rows nor lanes and the rail shrinks to the level being read.
- *
  * @param steps The visible steps in execution-flow order.
  * @param childCounts How many steps detail each one, for the badge on a closed parent.
  * @returns Nodes in flow order with their lane assigned, the lane count, and the edges.
@@ -27,9 +19,6 @@ export function buildGraph(
 ): StepGraph {
   const known = new Set(steps.map((step) => step.id));
 
-  // A lane stays occupied until the row of the last step that depends on it. It is freed
-  // on that row rather than after it, so a chain hands its lane down and stays a single
-  // straight line instead of stepping right at every link.
   const lastNeeded = new Map<string, number>(steps.map((step, row) => [step.id, row]));
   steps.forEach((step, row) => {
     for (const id of step.flowAfter) {
@@ -57,7 +46,9 @@ export function buildGraph(
       id: step.id,
       position: step.position,
       title: step.title,
-      path: step.path,
+      ...(step.path === undefined ? {} : { path: step.path }),
+      ...(step.role === undefined ? {} : { role: step.role }),
+      conceptual: step.conceptual,
       changeKind: step.changeKind,
       active: step.active,
       depth: step.depth,
@@ -66,6 +57,8 @@ export function buildGraph(
       childCount: childCounts.get(step.id) ?? 0,
       lane: Math.min(lane, MAX_LANES - 1),
       row,
+      messageCount: step.messageCount,
+      reviewState: step.reviewState,
     });
     for (const id of step.flowAfter) {
       if (known.has(id)) {

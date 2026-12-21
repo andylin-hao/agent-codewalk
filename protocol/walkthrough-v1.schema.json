@@ -30,13 +30,15 @@
       "minLength": 1
     },
     "kind": {
-      "description": "change: explains what a task modified. explanation: a tour of code that was not modified.",
-      "enum": ["change", "explanation"]
+      "description": "change: explains what a task modified. explanation: a tour of code that was not modified. branch: explains the core design and key changes of a Git branch diff.",
+      "enum": ["change", "explanation", "branch"]
     },
     "id": { "type": "string", "minLength": 1 },
     "workspaceFingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "title": { "type": "string", "minLength": 1, "maxLength": 200 },
     "summary": { "type": "string", "minLength": 1, "maxLength": 10000 },
+    "overview": { "$ref": "#/$defs/overview" },
+    "branchScope": { "$ref": "#/$defs/branchScope" },
     "agent": {
       "type": "object",
       "additionalProperties": false,
@@ -79,7 +81,7 @@
       "items": { "$ref": "#/$defs/hunk" }
     },
     "uncoveredHunks": {
-      "description": "Changed hunks that no step explains. Non-empty only when degradedBaseline is true.",
+      "description": "Changed hunks that no step explains. Non-empty only when degradedBaseline is true or kind is branch (pure core narrative mode).",
       "type": "array",
       "items": { "$ref": "#/$defs/hunk" }
     },
@@ -98,6 +100,107 @@
     "degradedBaseline": { "type": "boolean" }
   },
   "$defs": {
+    "overview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["problem", "design"],
+      "properties": {
+        "problem": {
+          "description": "What problem or requirement this change or branch addresses.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "design": {
+          "description": "How the solution is structured overall, including key trade-offs and before/after architecture.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        },
+        "takeaways": {
+          "description": "Concise key invariants, risks, or review focus points.",
+          "type": "array",
+          "maxItems": 20,
+          "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+        },
+        "diagram": { "$ref": "#/$defs/diagram" }
+      }
+    },
+    "diagram": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 30,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "detail": { "type": "string", "minLength": 1, "maxLength": 300 },
+              "stepId": { "type": "string", "minLength": 1, "maxLength": 100 }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "maxItems": 60,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "to": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "label": { "type": "string", "minLength": 1, "maxLength": 100 }
+            }
+          }
+        }
+      }
+    },
+    "branchScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "branch",
+        "baseRef",
+        "mergeBase",
+        "headCommit",
+        "includeWorkingTree",
+        "commits",
+        "changedFileCount",
+        "additions",
+        "deletions"
+      ],
+      "properties": {
+        "branch": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "baseRef": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "mergeBase": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "headCommit": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "includeWorkingTree": { "type": "boolean" },
+        "commits": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sha", "subject"],
+            "properties": {
+              "sha": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "subject": { "type": "string", "minLength": 1, "maxLength": 300 }
+            }
+          }
+        },
+        "changedFileCount": { "type": "integer", "minimum": 0 },
+        "additions": { "type": "integer", "minimum": 0 },
+        "deletions": { "type": "integer", "minimum": 0 }
+      }
+    },
     "anchor": {
       "type": "object",
       "additionalProperties": false,
@@ -115,14 +218,16 @@
       "additionalProperties": false,
       "required": [
         "id",
-        "path",
         "title",
         "explanation",
         "changeKind",
-        "anchor",
         "flowAfter",
         "targetAvailable"
       ],
+      "dependentRequired": {
+        "path": ["anchor"],
+        "anchor": ["path"]
+      },
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 100 },
         "parentId": {
@@ -137,11 +242,15 @@
           "minimum": 0,
           "maximum": 8
         },
+        "role": {
+          "description": "The narrative role this step plays in the overall design.",
+          "enum": ["chapter", "entry", "core", "data", "wiring", "guard", "test", "context"]
+        },
         "path": { "type": "string", "minLength": 1 },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
         "explanation": { "type": "string", "minLength": 1, "maxLength": 10000 },
         "changeKind": {
-          "description": "context marks a block that did not change but is needed to follow the walkthrough.",
+          "description": "context marks a block that did not change (or a conceptual chapter) needed to follow the walkthrough.",
           "enum": ["add", "modify", "delete", "rename", "context"]
         },
         "anchor": { "$ref": "#/$defs/anchor" },

@@ -1,6 +1,7 @@
 //! Local MCP companion and storage engine for Agent `CodeWalk`.
 
 pub mod baseline;
+pub mod branch;
 pub mod error;
 pub mod mcp;
 pub mod model;

@@ -25,9 +25,9 @@ the editor installs or updates the VSIX. Runtime publication and playback remain
 
 | Component | Owns | Does not own |
 | --- | --- | --- |
-| Portable skill | When agents call publication tools and how they write steps | Diff calculation, persistence, or editor UI |
-| Rust companion | Task baselines, Git change calculation, request validation, coverage, anchors, and atomic session publication | Editor navigation or rendering |
-| Editor extension | Session discovery, strict TypeScript validation, navigation state, relocation, highlighting, CodeLens, diffs, webview, localization, and integration setup | Agent reasoning or Git baseline calculation |
+| Portable skill | When agents call publication tools and how they write top-down overviews and steps | Diff calculation, persistence, or editor UI |
+| Rust companion | Task baselines, Git branch `merge-base` diff inspection and calculation, request validation, coverage, anchors, and atomic session publication | Editor navigation or rendering |
+| Editor extension | Session discovery, strict TypeScript validation, overview & diagram playback, local CLI dispatch for on-demand branch walkthroughs and read-only Q&A, local thread storage, navigation state, relocation, highlighting, CodeLens, inline/side-by-side diffs, webview, localization, and integration setup | Agent reasoning or Git baseline calculation |
 | JSON Schema | Persisted walkthrough shape shared across Rust and TypeScript | Agent tool-call input schemas and UI state |
 
 ## Change walkthrough lifecycle
@@ -56,6 +56,45 @@ the editor installs or updates the VSIX. Runtime publication and playback remain
 If an agent missed `begin_task`, it can publish without a task identifier. The companion
 derives the best available baseline, marks the session `degradedBaseline`, and reports
 uncovered hunks to the reader rather than presenting uncertain coverage as complete.
+
+## Branch diff walkthrough lifecycle
+
+A branch walkthrough explains the overall design and core logic changes of the current
+Git branch relative to its merge base (`merge-base(baseRef, HEAD)` to working tree or
+`HEAD`), triggered on demand from the sidebar or directly from an agent:
+
+1. The user clicks **Explain current branch** (or **Explain Branch Diff (Choose Base)...**)
+   in the sidebar or SCM toolbar. The extension invokes the user's locally installed agent
+   CLI (`claude`, `codex`, or `opencode`) in read-only mode—no extra API keys or hosted
+   services are used.
+2. The agent calls `inspect_branch_diff` to get the branch name, resolved `baseRef`,
+   `mergeBase`, commit subjects, changed files, line counts, and exact text hunks.
+3. The agent calls `publish_branch_walkthrough` with a structured `overview` (`problem`,
+   `design`, `takeaways`, interactive `diagram`), top-level conceptual chapters (which may
+   omit `path`/`anchor` when grouping child steps across files), and focused core code
+   blocks tagged with narrative `role`s.
+4. In pure core-narrative mode, the companion verifies every anchored block against disk,
+   enriches `previousText` from `mergeBase` for before/after diffs, records all changed
+   hunks, and stores intentionally omitted hunks in `uncoveredHunks` without blocking
+   publication so the sidebar can offer them in a collapsible remaining-files inventory.
+5. The session opens on the **Overview** landing view (design summary, clickable
+   architecture diagram, takeaways, chapters) before stepping into code blocks.
+
+## Per-step and overview follow-up Q&A
+
+Every step card, the overview landing view, CodeLens, and editor text selection can ask
+follow-up questions without leaving the walkthrough:
+
+1. The extension assembles compact context (walkthrough summary/overview, ancestor
+   breadcrumbs, current step explanation, anchored code slice, replaced baseline excerpt,
+   and prior Q&A turns on that target).
+2. It spawns the locally installed agent CLI in strictly read-only mode so the agent can
+   answer and inspect other callers in the repository without mutating files.
+3. Answers render safe lightweight Markdown with clickable `path:line` citations that jump
+   in the editor while preserving the active step.
+4. Conversations and review flags (`read` / `question` / pinned notes) persist locally in
+   `workspaces/<workspace fingerprint>/threads/<walkthrough id>.json` and are removed when
+   the walkthrough session is deleted.
 
 ## Explanation walkthrough lifecycle
 
@@ -115,12 +154,14 @@ The most important top-level fields are:
 | --- | --- |
 | `schemaVersion` | Persisted contract version, currently `1` |
 | `companionVersion` | Companion process that published the session, when known |
-| `kind` | `change` or `explanation` |
+| `kind` | `change`, `explanation`, or `branch` |
+| `overview` | Optional structured top-down design (`problem`, `design`, `takeaways`, `diagram`) |
+| `branchScope` | Optional Git branch metadata (`branch`, `baseRef`, `mergeBase`, `headCommit`, commits, stats) |
 | `workspaceFingerprint` | SHA-256 identity of the canonical workspace root |
-| `steps` | Explanations, hierarchy, anchors, change kind, dependency edges, and optional replaced text |
+| `steps` | Explanations, hierarchy, optional `role`, optional `path`/`anchor` (omitted on conceptual chapters), change kind, dependency edges, and optional replaced text |
 | `fileOrder` / `flowOrder` | Validated complete navigation orders |
-| `changedHunks` | Supported text changes derived from the baseline |
-| `uncoveredHunks` | Unexplained changes, allowed only for a degraded baseline |
+| `changedHunks` | Supported text changes derived from the task baseline or branch merge base |
+| `uncoveredHunks` | Unexplained changes, allowed for a degraded baseline or a `branch` core-narrative session |
 | `excludedChanges` | Unsupported changes retained with an actionable reason |
 | `degradedBaseline` | Whether the task boundary is inferred rather than fully recorded |
 
@@ -151,7 +192,8 @@ agent-codewalk/
 ├── transactions/...
 └── workspaces/<workspace fingerprint>/
     ├── tasks/<task id>/...
-    └── sessions/<walkthrough id>.json
+    ├── sessions/<walkthrough id>.json
+    └── threads/<walkthrough id>.json
 ```
 
 `AGENT_CODEWALK_HOME` overrides the data root. The extension setting

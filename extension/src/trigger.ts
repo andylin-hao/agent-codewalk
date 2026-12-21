@@ -10,12 +10,12 @@ export type Trigger = "auto" | "manual";
 
 const SETTINGS_FILE = "settings.json";
 
-/** Reads the configured trigger, treating anything unrecognized as automatic. */
+/** Reads the configured trigger, defaulting to manual (on-demand) to avoid idle token use. */
 export function configuredTrigger(): Trigger {
-  return vscode.workspace.getConfiguration("agentCodeWalk").get<string>("trigger", "auto") ===
-    "manual"
-    ? "manual"
-    : "auto";
+  return vscode.workspace.getConfiguration("agentCodeWalk").get<string>("trigger", "manual") ===
+    "auto"
+    ? "auto"
+    : "manual";
 }
 
 /**

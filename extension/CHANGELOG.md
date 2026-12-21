@@ -4,6 +4,44 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.0
+
+### On-demand branch diff walkthroughs
+
+- Add one-click **Explain Current Branch** (and **Explain Branch Diff (Choose Base)...**)
+  in the sidebar and Source Control toolbar. The extension invokes your locally installed
+  Claude Code, Codex, or OpenCode CLI in read-only mode—reusing your existing local setup
+  with no extra API keys or hosted service.
+- Add `inspect_branch_diff` and `publish_branch_walkthrough` MCP tools in the Rust
+  companion. Branch walkthroughs diff against `merge-base(baseRef, HEAD)` in pure
+  core-narrative mode, highlighting key logic blocks while listing remaining changed files
+  separately for on-demand inspection.
+- Default `agentCodeWalk.trigger` to `manual` and silence the `UserPromptSubmit` prompt
+  reminder in manual mode so everyday coding sessions incur zero extra walkthrough hook
+  token overhead. Default `agentCodeWalk.initialDepth` to `1` so top-level chapters stay
+  scannable.
+
+### Top-down architecture view & interactive Q&A
+
+- Add an **Overview** landing view for branch walkthroughs and sessions with a structured
+  `overview` (`problem`, `design`, `takeaways`, and a local clickable architecture
+  `diagram`), plus conceptual chapter parents that group child steps across files without
+  requiring a fake line anchor.
+- Add breadcrumb trails, narrative `role` badges, safe lightweight Markdown rendering with
+  clickable `path:line` jumps, a compact collapsible inline diff preview inside each step
+  card, and a **Back to current step** return button.
+- Add per-step and overview follow-up Q&A powered by your local agent CLI in read-only
+  mode, with quick question suggestions, CodeLens **Ask**, editor selection **Ask in Agent
+  CodeWalk**, local thread persistence, pinned answers, question flags, and **Copy
+  Walkthrough Questions & Notes**.
+
+### Protocol
+
+- Extend `walkthrough-v1.schema.json` with backward-compatible additions: `kind: "branch"`,
+  optional `overview`, optional `branchScope`, optional step `role`, and optional paired
+  `path`/`anchor` for conceptual chapter parents. Existing `0.8.0` sessions continue to
+  load without changes.
+
 ## 0.8.0
 
 - Add a `linux-arm64` package. ARM Linux had no build at all, and installing any other

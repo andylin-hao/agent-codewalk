@@ -4,8 +4,16 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
 
+import { EMPTY_BRANCH_INFO } from "./git.js";
 import { EMPTY_GRAPH } from "./graph.js";
-import { activate, jumpToStep, updateStatusBar } from "./extension.js";
+import {
+  activate,
+  askAboutSelection,
+  copyReviewSummary,
+  explainBranchWithBase,
+  jumpToStep,
+  updateStatusBar,
+} from "./extension.js";
 import type { WalkthroughPlayer } from "./player.js";
 import type { StepSummary, ViewState } from "./types.js";
 import {
@@ -54,9 +62,13 @@ function emptyState(overrides: Partial<ViewState> = {}): ViewState {
   return {
     sessions: [],
     kind: "change",
+    panel: "step",
     mode: "file",
     stepNumber: 0,
     stepCount: 0,
+    breadcrumbs: [],
+    chapterChildren: [],
+    inlineDiff: [],
     steps: [],
     groups: [],
     graph: EMPTY_GRAPH,
@@ -65,7 +77,12 @@ function emptyState(overrides: Partial<ViewState> = {}): ViewState {
     canShowDiff: false,
     degradedBaseline: false,
     uncoveredHunks: [],
+    uncoveredFiles: [],
     excludedChanges: [],
+    branchInfo: EMPTY_BRANCH_INFO,
+    generation: { running: false },
+    ask: { running: false },
+    threads: {},
     ...overrides,
   };
 }
@@ -77,6 +94,7 @@ function summary(id: string, position: number, active: boolean): StepSummary {
     title: `Step ${id}`,
     path: "src/lib.rs",
     startLine: position * 10,
+    conceptual: false,
     changeKind: "modify",
     hasDiff: false,
     flowAfter: [],
@@ -84,23 +102,23 @@ function summary(id: string, position: number, active: boolean): StepSummary {
     hasChildren: false,
     expanded: false,
     active,
+    messageCount: 0,
+    reviewState: "unread",
   };
 }
 
 describe("activate", () => {
   it("records the trigger for the companion, and again when it changes", async () => {
-    // The two processes share only the data directory, so this file is the whole of how
-    // an editor setting reaches an agent that is already configured.
     const settings = path.join(workspace.dataDirectory, "settings.json");
     activateExtension();
     await vi.waitFor(async () => {
-      expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({ trigger: "auto" });
+      expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({ trigger: "manual" });
     });
 
-    mockState.configuration.set("agentCodeWalk.trigger", "manual");
+    mockState.configuration.set("agentCodeWalk.trigger", "auto");
     fireConfigurationChange("agentCodeWalk.trigger");
     await vi.waitFor(async () => {
-      expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({ trigger: "manual" });
+      expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({ trigger: "auto" });
     });
   });
 
@@ -108,13 +126,13 @@ describe("activate", () => {
     const settings = path.join(workspace.dataDirectory, "settings.json");
     activateExtension();
     await vi.waitFor(async () => {
-      expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({ trigger: "auto" });
+      expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({ trigger: "manual" });
     });
 
-    mockState.configuration.set("agentCodeWalk.trigger", "manual");
+    mockState.configuration.set("agentCodeWalk.trigger", "auto");
     fireConfigurationChange("agentCodeWalk.initialDepth");
 
-    expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({ trigger: "auto" });
+    expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({ trigger: "manual" });
   });
 
   it("registers every command the manifest contributes", () => {
@@ -123,6 +141,13 @@ describe("activate", () => {
     for (const identifier of [
       "agentCodeWalk.setup",
       "agentCodeWalk.openLatest",
+      "agentCodeWalk.explainBranch",
+      "agentCodeWalk.explainBranchWithBase",
+      "agentCodeWalk.cancelGeneration",
+      "agentCodeWalk.showOverview",
+      "agentCodeWalk.askStep",
+      "agentCodeWalk.askSelection",
+      "agentCodeWalk.copyReviewSummary",
       "agentCodeWalk.previous",
       "agentCodeWalk.next",
       "agentCodeWalk.switchMode",
@@ -366,4 +391,204 @@ describe("jumpToStep", () => {
     await jumpToStep(player);
     expect(selected).toEqual([]);
   });
+});
+
+describe("branch and Q&A commands", () => {
+  it("explains a branch with chosen base and style", async () => {
+    const calls: unknown[] = [];
+    const player = {
+      refreshBranchInfo: () =>
+        Promise.resolve({
+          isGitRepo: true,
+          branch: "feat/demo",
+          defaultBaseRef: "main",
+          baseCandidates: ["main", "HEAD"],
+          dirtyFileCount: 1,
+        }),
+      explainCurrentBranch: (options: unknown) => {
+        calls.push(options);
+        return Promise.resolve();
+      },
+    } as unknown as WalkthroughPlayer;
+    const output = vscode.window.createOutputChannel("test", { log: true });
+
+    mockState.quickPickResponses.push(
+      { label: "feat/demo vs main", baseRef: "main", includeWorkingTree: true },
+      { label: "Deep review", style: "review" },
+    );
+    await explainBranchWithBase(player, output);
+    expect(calls).toEqual([{ baseRef: "main", includeWorkingTree: true, style: "review" }]);
+  });
+
+  it("handles non-Git repos, cancellations, and custom refs in both languages", async () => {
+    const calls: unknown[] = [];
+    const nonGitPlayer = {
+      refreshBranchInfo: () => Promise.resolve(EMPTY_BRANCH_INFO),
+      explainCurrentBranch: () => Promise.resolve(),
+    } as unknown as WalkthroughPlayer;
+    const output = vscode.window.createOutputChannel("test", { log: true });
+
+    await explainBranchWithBase(nonGitPlayer, output);
+    expect(mockState.shownMessages.at(-1)).toContain("Git repository");
+
+    mockState.language = "zh-cn";
+    const gitPlayer = {
+      refreshBranchInfo: () =>
+        Promise.resolve({
+          isGitRepo: true,
+          branch: "feat/demo",
+          defaultBaseRef: "main",
+          baseCandidates: ["main", "HEAD"],
+          dirtyFileCount: 0,
+        }),
+      explainCurrentBranch: (options: unknown) => {
+        calls.push(options);
+        return Promise.resolve();
+      },
+    } as unknown as WalkthroughPlayer;
+
+    // Dismiss base picker
+    mockState.quickPickResponses.push(undefined);
+    await explainBranchWithBase(gitPlayer, output);
+
+    // Invalid custom ref in Chinese
+    mockState.quickPickResponses.push({ label: "Custom", includeWorkingTree: true, custom: true });
+    mockState.inputBoxResponses.push("--evil");
+    await explainBranchWithBase(gitPlayer, output);
+    expect(mockState.shownMessages.at(-1)).toContain("无效的 Git ref");
+
+    // Empty custom ref
+    mockState.quickPickResponses.push({ label: "Custom", includeWorkingTree: true, custom: true });
+    mockState.inputBoxResponses.push("   ");
+    await explainBranchWithBase(gitPlayer, output);
+
+    // Dismiss style picker
+    mockState.quickPickResponses.push(
+      { label: "Custom", includeWorkingTree: true, custom: true },
+      undefined,
+    );
+    mockState.inputBoxResponses.push("origin/main");
+    await explainBranchWithBase(gitPlayer, output);
+
+    // Valid custom ref + onboarding style in Chinese
+    mockState.quickPickResponses.push(
+      { label: "Custom", includeWorkingTree: false, custom: true },
+      { label: "新人导读", style: "onboarding" },
+    );
+    mockState.inputBoxResponses.push("origin/main");
+    await explainBranchWithBase(gitPlayer, output);
+    expect(calls).toEqual([
+      { baseRef: "origin/main", includeWorkingTree: false, style: "onboarding" },
+    ]);
+  });
+
+  it("asks about the active editor selection and handles missing session or editor", async () => {
+    const asked: unknown[] = [];
+    const focused: unknown[] = [];
+    const output = vscode.window.createOutputChannel("test", { log: true });
+
+    const emptyPlayer = {
+      getState: () => emptyState(),
+      askQuestion: () => Promise.resolve(),
+      focusAsk: () => Promise.resolve(),
+    } as unknown as WalkthroughPlayer;
+    await askAboutSelection(emptyPlayer, output);
+    expect(mockState.shownMessages.at(-1)).toContain("no active Agent CodeWalk walkthrough");
+
+    const player = {
+      getState: () =>
+        emptyState({
+          stepCount: 1,
+          stepNumber: 1,
+          panel: "step",
+          step: buildStep({ id: "s1", path: "src/lib.rs", startLine: 1, endLine: 2, text: "a\nb" }),
+        }),
+      askQuestion: (...args: unknown[]) => {
+        asked.push(args);
+        return Promise.resolve();
+      },
+      focusAsk: (id: string) => {
+        focused.push(id);
+        return Promise.resolve();
+      },
+    } as unknown as WalkthroughPlayer;
+
+    // No active editor falls back to focusing the ask box
+    await askAboutSelection(player, output);
+    expect(focused).toEqual(["s1"]);
+
+    await writeWorkspaceFile(workspace.workspaceRoot, "src/lib.rs", "fn alpha() {}\nfn beta() {}\n");
+    const doc = await vscode.workspace.openTextDocument(
+      vscode.Uri.file(path.join(workspace.workspaceRoot, "src/lib.rs")),
+    );
+    const editor = await vscode.window.showTextDocument(doc);
+    editor.selection = new vscode.Selection(0, 0, 1, 5);
+
+    // Dismissed question input
+    mockState.inputBoxResponses.push(undefined);
+    await askAboutSelection(player, output);
+    expect(asked).toHaveLength(0);
+
+    // Submitted question in Chinese
+    mockState.language = "zh-cn";
+    mockState.inputBoxResponses.push("Why two functions?");
+    await askAboutSelection(player, output);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toEqual([
+      "s1",
+      "Why two functions?",
+      { selectionPath: "src/lib.rs", selectionRange: "1-2", selectionCode: "fn alpha() {}\nfn beta() {}" },
+    ]);
+  });
+
+  it("copies exported review markdown and handles empty sessions in both languages", async () => {
+    const emptyPlayer = { exportReviewMarkdown: () => undefined } as unknown as WalkthroughPlayer;
+    await copyReviewSummary(emptyPlayer);
+    expect(mockState.clipboardText).toBe("");
+
+    const player = { exportReviewMarkdown: () => "# Review\n" } as unknown as WalkthroughPlayer;
+    await copyReviewSummary(player);
+    expect(mockState.clipboardText).toBe("# Review\n");
+
+    mockState.language = "zh-cn";
+    await copyReviewSummary(player);
+    expect(mockState.shownMessages.at(-1)).toContain("剪贴板");
+  });
+
+  it("announces branch walkthroughs and executes overview/cancel/askStep commands", async () => {
+    activateExtension();
+    await vi.waitFor(() => {
+      expect(mockState.executedCommands.some((entry) => entry.command === "setContext")).toBe(true);
+    });
+    await writeWorkspaceFile(workspace.workspaceRoot, "src/lib.rs", "fn ready() {}\n");
+    await writeSession(
+      workspace.dataDirectory,
+      workspace.workspaceRoot,
+      buildWalkthrough(
+        workspace.workspaceRoot,
+        [
+          buildStep({
+            id: "ready",
+            path: "src/lib.rs",
+            startLine: 1,
+            endLine: 1,
+            text: "fn ready() {}",
+          }),
+        ],
+        { id: "branch-announced", kind: "branch", title: "Branch overview" },
+      ),
+    );
+    await vi.waitFor(
+      () => {
+        expect(mockState.shownMessages.join("\n")).toContain(
+          "branch walkthrough “Branch overview” is ready",
+        );
+      },
+      { timeout: 8_000 },
+    );
+
+    await mockState.registeredCommands.get("agentCodeWalk.showOverview")?.();
+    await mockState.registeredCommands.get("agentCodeWalk.askStep")?.("ready");
+    mockState.registeredCommands.get("agentCodeWalk.cancelGeneration")?.();
+  }, 12_000);
 });

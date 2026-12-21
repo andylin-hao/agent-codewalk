@@ -34,20 +34,16 @@ fn main() -> ExitCode {
     }
 }
 
-/// Reminds the agent what to do with this workspace's trigger.
+/// Reminds the agent about the automatic workflow when enabled.
 ///
-/// Under a manual trigger the reminder must not push the agent into recording a baseline
-/// it was never asked for, so it only says what to do when the user does ask.
+/// Under the default manual trigger this emits nothing at all so everyday coding prompts
+/// carry zero extra token overhead.
 fn prompt_reminder() -> ExitCode {
-    let manual = CodeWalkService::from_environment()
-        .is_ok_and(|service| settings::trigger(service.storage_root()) == Trigger::Manual);
-    if manual {
+    let automatic = CodeWalkService::from_environment()
+        .is_ok_and(|service| settings::trigger(service.storage_root()) == Trigger::Auto);
+    if automatic {
         println!(
-            "Use the agent-codewalk skill. This workspace publishes walkthroughs on request only: do not call begin_task or publish_walkthrough for a coding task unless the user asks for a walkthrough. If they ask you to analyze, explain, review, trace, or walk through existing code, call publish_explanation."
-        );
-    } else {
-        println!(
-            "Use the agent-codewalk skill. If this task will change files, call begin_task immediately before the first mutation and publish_walkthrough after verification. If it explains code without changing it -- analyze, explain, review, trace, walk through -- call publish_explanation instead, with no begin_task."
+            "Use the agent-codewalk skill. If this task will change files, call begin_task immediately before the first mutation and publish_walkthrough after verification. If it explains a branch diff, call inspect_branch_diff and publish_branch_walkthrough. If it explains unchanged code, call publish_explanation."
         );
     }
     ExitCode::SUCCESS
@@ -71,8 +67,7 @@ fn hook_reminder() -> ExitCode {
         println!("{{}}");
         return ExitCode::SUCCESS;
     }
-    // A manual trigger records a baseline only when asked, so any pending one is
-    // deliberate and the agent should not be blocked over it.
+    // A manual trigger never forces publication at the end of a turn.
     match CodeWalkService::from_environment().and_then(|service| {
         if settings::trigger(service.storage_root()) == Trigger::Manual {
             return Ok(0);

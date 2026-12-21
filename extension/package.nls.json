@@ -28,5 +28,21 @@
   "configuration.initialDepth.description": "How many levels of a nested walkthrough are open when it is first shown. Deeper steps stay one click away.",
   "configuration.trigger.description": "When an agent should produce a walkthrough. Changing this takes effect for new agent sessions; restart an active one to apply it there.",
   "configuration.trigger.auto": "Automatic: the agent records a baseline before its first edit and publishes a walkthrough once it has verified the work.",
-  "configuration.trigger.manual": "On request: the agent publishes a walkthrough only when you ask for one. Asking it to explain existing code still works, because that is already a request."
+  "configuration.trigger.manual": "On request (default): normal agent coding runs with zero walkthrough hook overhead; generate walkthroughs on demand from the sidebar or when you explicitly ask.",
+  "command.explainBranch.title": "Explain Current Branch",
+  "command.explainBranchWithBase.title": "Explain Branch Diff (Choose Base)...",
+  "command.cancelGeneration.title": "Cancel Walkthrough Generation",
+  "command.showOverview.title": "Show Overall Design Overview",
+  "command.askStep.title": "Ask About Walkthrough Step",
+  "command.askSelection.title": "Ask in Agent CodeWalk",
+  "command.copyReviewSummary.title": "Copy Walkthrough Questions & Notes",
+  "configuration.preferredAgent.description": "Which local agent CLI to invoke for one-click branch walkthroughs and follow-up questions.",
+  "configuration.preferredAgent.auto": "Auto-detect the first installed local agent CLI (Claude Code, Codex, or OpenCode).",
+  "configuration.preferredAgent.claudeCode": "Use local Claude Code CLI (claude).",
+  "configuration.preferredAgent.codex": "Use local Codex CLI (codex).",
+  "configuration.preferredAgent.opencode": "Use local OpenCode CLI (opencode).",
+  "configuration.branchWalkthroughStyle.description": "Default narrative style when explaining a branch diff.",
+  "configuration.branchWalkthroughStyle.core": "Core narrative (default): overall architecture first, then the key changed code blocks.",
+  "configuration.branchWalkthroughStyle.review": "Deep review: emphasize invariants, edge cases, failure handling, and behavioral risks.",
+  "configuration.branchWalkthroughStyle.onboarding": "Onboarding: include extra unchanged caller and contract context blocks."
 }

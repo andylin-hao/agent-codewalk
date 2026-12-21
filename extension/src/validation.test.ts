@@ -34,6 +34,7 @@ function readFixture(name: string): unknown {
 
 const schema = readFixture("../walkthrough-v1.schema.json") as object;
 const validMinimal = readFixture("valid-minimal.json");
+const validBranch = readFixture("valid-branch.json");
 const negative = readFixture("invalid.json") as NegativeFixture;
 const validateAgainstSchema: ValidateFunction = new Ajv2020({
   strict: true,
@@ -76,6 +77,19 @@ describe("parseWalkthrough", () => {
   it("accepts the shared minimal fixture and the schema agrees", () => {
     expect(parseWalkthrough(validMinimal).fileOrder).toEqual(["ready"]);
     expect(validateAgainstSchema(validMinimal), JSON.stringify(validateAgainstSchema.errors)).toBe(
+      true,
+    );
+  });
+
+  it("accepts the shared branch fixture with overview, diagram, conceptual chapter, and uncovered hunks", () => {
+    const parsed = parseWalkthrough(validBranch);
+    expect(parsed.kind).toBe("branch");
+    expect(parsed.overview?.diagram?.nodes).toHaveLength(2);
+    expect(parsed.branchScope?.branch).toBe("feat/token-expiry");
+    expect(parsed.steps[0]?.anchor).toBeUndefined();
+    expect(parsed.steps[0]?.role).toBe("chapter");
+    expect(parsed.uncoveredHunks).toHaveLength(1);
+    expect(validateAgainstSchema(validBranch), JSON.stringify(validateAgainstSchema.errors)).toBe(
       true,
     );
   });
@@ -170,5 +184,40 @@ describe("parseWalkthrough", () => {
     ]);
     expect(parseWalkthrough(document).uncoveredHunks).toHaveLength(1);
     expect(validateAgainstSchema(document)).toBe(true);
+  });
+
+  it("rejects invalid conceptual step fields and malformed overview diagrams", () => {
+    const badKind = structuredClone(negative.base);
+    assign(badKind, ["steps", "0", "path"], undefined);
+    assign(badKind, ["steps", "0", "anchor"], undefined);
+    assign(badKind, ["steps", "0", "targetAvailable"], false);
+    expect(() => parseWalkthrough(badKind)).toThrow(/must use changeKind "context"/u);
+
+    const badPrev = structuredClone(badKind);
+    assign(badPrev, ["steps", "0", "changeKind"], "context");
+    assign(badPrev, ["steps", "0", "previousText"], "old");
+    expect(() => parseWalkthrough(badPrev)).toThrow(/cannot carry previousText/u);
+
+    const selfEdge = structuredClone(negative.base);
+    assign(selfEdge, ["overview"], {
+      problem: "P",
+      design: "D",
+      diagram: { nodes: [{ id: "a", label: "A" }], edges: [{ from: "a", to: "a" }] },
+    });
+    expect(() => parseWalkthrough(selfEdge)).toThrow(/cannot connect diagram node a to itself/u);
+
+    const dupNode = structuredClone(negative.base);
+    assign(dupNode, ["overview"], {
+      problem: "P",
+      design: "D",
+      diagram: {
+        nodes: [
+          { id: "a", label: "A" },
+          { id: "a", label: "B" },
+        ],
+        edges: [],
+      },
+    });
+    expect(() => parseWalkthrough(dupNode)).toThrow(/duplicates node a/u);
   });
 });

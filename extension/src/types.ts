@@ -1,26 +1,47 @@
 export type AgentKind = "codex" | "claude-code" | "opencode" | "other";
 
+/** Agent CLIs the extension can invoke locally for branch walkthroughs and Q&A. */
+export type LocalCliAgent = "claude-code" | "codex" | "opencode";
+
+/** User preference for choosing a local agent CLI. */
+export type PreferredAgent = "auto" | LocalCliAgent;
+
+/** Narrative depth/angle when explaining a branch diff. */
+export type BranchWalkthroughStyle = "core" | "review" | "onboarding";
+
 /**
  * What a walkthrough explains.
  *
  * - `change`: what a task modified, validated against a recorded baseline.
- * - `explanation`: a tour of code that was not modified, published for an analysis
- *   request.
+ * - `explanation`: a tour of code that was not modified, published for an analysis request.
+ * - `branch`: core design and key changes of a Git branch diff relative to its merge base.
  */
-export type WalkthroughKind = "change" | "explanation";
+export type WalkthroughKind = "change" | "explanation" | "branch";
 
-/** What a step's highlight means. `context` marks a block that did not change. */
+/** What a step's highlight means. `context` marks unchanged code or a conceptual chapter. */
 export type ChangeKind = "add" | "modify" | "delete" | "rename" | "context";
+
+/** The narrative role a step plays inside the overall design. */
+export type StepRole =
+  | "chapter"
+  | "entry"
+  | "core"
+  | "data"
+  | "wiring"
+  | "guard"
+  | "test"
+  | "context";
+
 /**
  * How the step list is presented.
  *
  * - `graph`: the execution-flow order as a rail, one level at a time.
  * - `file`: every step grouped by path, in source order.
- *
- * The flat flow list was retired once the graph became hierarchical: it showed the same
- * order with less information and no way to collapse a subtree.
  */
 export type ExplanationMode = "file" | "graph";
+
+/** Which main surface of the sidebar is showing for the active walkthrough. */
+export type ActivePanel = "overview" | "step";
 
 export interface CodeAnchor {
   readonly startLine: number;
@@ -30,20 +51,66 @@ export interface CodeAnchor {
   readonly symbol?: string;
 }
 
+export interface DiagramNode {
+  readonly id: string;
+  readonly label: string;
+  readonly detail?: string;
+  readonly stepId?: string;
+}
+
+export interface DiagramEdge {
+  readonly from: string;
+  readonly to: string;
+  readonly label?: string;
+}
+
+export interface OverviewDiagram {
+  readonly nodes: readonly DiagramNode[];
+  readonly edges: readonly DiagramEdge[];
+}
+
+export interface WalkthroughOverview {
+  readonly problem: string;
+  readonly design: string;
+  readonly takeaways?: readonly string[];
+  readonly diagram?: OverviewDiagram;
+}
+
+export interface BranchCommit {
+  readonly sha: string;
+  readonly subject: string;
+}
+
+export interface BranchScope {
+  readonly branch: string;
+  readonly baseRef: string;
+  readonly mergeBase: string;
+  readonly headCommit: string;
+  readonly includeWorkingTree: boolean;
+  readonly commits: readonly BranchCommit[];
+  readonly changedFileCount: number;
+  readonly additions: number;
+  readonly deletions: number;
+}
+
 export interface WalkthroughStep {
   readonly id: string;
   /** The step this one details. Absent at the top level. */
   readonly parentId?: string;
   /** Distance from the top level. Zero for a session published before nesting existed. */
   readonly depth: number;
-  readonly path: string;
+  /** Narrative role of this step in the overall design. */
+  readonly role?: StepRole;
+  /** Workspace-relative file path. Absent on conceptual chapter steps. */
+  readonly path?: string;
   readonly title: string;
   readonly explanation: string;
   readonly changeKind: ChangeKind;
-  readonly anchor: CodeAnchor;
+  /** Code anchor. Absent on conceptual chapter steps. */
+  readonly anchor?: CodeAnchor;
   readonly flowAfter: readonly string[];
   readonly targetAvailable: boolean;
-  /** Baseline text this step replaced, when the companion could record it. */
+  /** Baseline text this step replaced, when a diff can be shown. */
   readonly previousText?: string;
 }
 
@@ -68,6 +135,8 @@ export interface Walkthrough {
   readonly workspaceFingerprint: string;
   readonly title: string;
   readonly summary: string;
+  readonly overview?: WalkthroughOverview;
+  readonly branchScope?: BranchScope;
   readonly agent: { readonly kind: AgentKind; readonly sessionId?: string };
   readonly task: {
     readonly id: string;
@@ -99,6 +168,88 @@ export interface SessionSummary {
   readonly createdAt: string;
   readonly stepCount: number;
   readonly agent: AgentKind;
+  readonly branch?: string;
+  readonly baseRef?: string;
+}
+
+/** Review progress marker attached locally to a step or the overview. */
+export type StepReviewState = "unread" | "read" | "question";
+
+/** One turn in a local follow-up Q&A thread attached to a step or the overview. */
+export interface ThreadMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: string;
+  readonly agent?: AgentKind;
+  readonly pinned?: boolean;
+}
+
+/** Local conversation and review state for one target (`__overview__` or a step id). */
+export interface TargetThread {
+  readonly reviewState: StepReviewState;
+  readonly messages: readonly ThreadMessage[];
+}
+
+/** All local Q&A threads and review marks for one walkthrough session. */
+export interface WalkthroughThreads {
+  readonly walkthroughId: string;
+  readonly targets: Readonly<Record<string, TargetThread>>;
+}
+
+/** One compact diff preview line rendered inline in the sidebar card. */
+export interface InlineDiffLine {
+  readonly kind: "context" | "add" | "remove";
+  readonly text: string;
+}
+
+/** Ancestor entry shown in the step breadcrumb trail. */
+export interface StepBreadcrumb {
+  readonly id: string;
+  readonly title: string;
+}
+
+/** Direct child step summary rendered inside a conceptual chapter card. */
+export interface ChapterChildSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly path?: string;
+  readonly startLine?: number;
+  readonly role?: StepRole;
+  readonly changeKind: ChangeKind;
+}
+
+/** One file in the collapsed inventory of changed files omitted from core narrative steps. */
+export interface UncoveredFileGroup {
+  readonly path: string;
+  readonly hunkCount: number;
+  readonly firstLine: number;
+}
+
+/** Live Git branch state shown in the sidebar header bar. */
+export interface BranchInfo {
+  readonly isGitRepo: boolean;
+  readonly branch?: string;
+  readonly defaultBaseRef?: string;
+  readonly baseCandidates: readonly string[];
+  readonly dirtyFileCount: number;
+}
+
+/** Live status of an on-demand branch walkthrough generation run. */
+export interface GenerationStatus {
+  readonly running: boolean;
+  readonly stage?: string;
+  readonly agent?: LocalCliAgent;
+  readonly baseRef?: string;
+  readonly startedAt?: number;
+  readonly error?: string;
+}
+
+/** Live status of an in-flight follow-up Q&A request. */
+export interface AskStatus {
+  readonly targetId?: string;
+  readonly running: boolean;
+  readonly error?: string;
 }
 
 /** One row of the step list, in the order currently being played. */
@@ -106,8 +257,10 @@ export interface StepSummary {
   readonly id: string;
   readonly position: number;
   readonly title: string;
-  readonly path: string;
-  readonly startLine: number;
+  readonly path?: string;
+  readonly startLine?: number;
+  readonly role?: StepRole;
+  readonly conceptual: boolean;
   readonly changeKind: ChangeKind;
   readonly hasDiff: boolean;
   readonly flowAfter: readonly string[];
@@ -117,6 +270,8 @@ export interface StepSummary {
   readonly hasChildren: boolean;
   /** True when its children are showing. Always false when it has none. */
   readonly expanded: boolean;
+  readonly messageCount: number;
+  readonly reviewState: StepReviewState;
 }
 
 /** One node of the execution-flow rail, already assigned to a row and a lane. */
@@ -124,7 +279,9 @@ export interface GraphNode {
   readonly id: string;
   readonly position: number;
   readonly title: string;
-  readonly path: string;
+  readonly path?: string;
+  readonly role?: StepRole;
+  readonly conceptual: boolean;
   readonly changeKind: ChangeKind;
   readonly active: boolean;
   readonly depth: number;
@@ -136,6 +293,8 @@ export interface GraphNode {
   readonly lane: number;
   /** Index in flow order, which is also the row this node is drawn on. */
   readonly row: number;
+  readonly messageCount: number;
+  readonly reviewState: StepReviewState;
 }
 
 /** A dependency edge, drawn from a predecessor down to the step that follows it. */
@@ -146,9 +305,6 @@ export interface GraphEdge {
 
 /**
  * The execution-flow rail: one node per row, dependencies drawn down the gutter.
- *
- * Rows follow flow order, so an edge always points downward and the reader never has to
- * follow a line back up the view. `laneCount` sizes the gutter the edges are drawn in.
  */
 export interface StepGraph {
   readonly nodes: readonly GraphNode[];
@@ -156,24 +312,31 @@ export interface StepGraph {
   readonly edges: readonly GraphEdge[];
 }
 
-/** Steps of one file, used by the by-file grouping in the step list. */
+/** Steps of one file (or conceptual chapters), used by the by-file grouping. */
 export interface StepGroup {
   readonly path: string;
+  readonly conceptual?: boolean;
   readonly steps: readonly StepSummary[];
 }
 
 export interface ViewState {
   readonly sessions: readonly SessionSummary[];
   readonly kind: WalkthroughKind;
+  readonly panel: ActivePanel;
   readonly activeSessionId?: string;
   readonly title?: string;
   readonly summary?: string;
+  readonly overview?: WalkthroughOverview;
+  readonly branchScope?: BranchScope;
   readonly goal?: string;
   readonly agent?: AgentKind;
   readonly mode: ExplanationMode;
   readonly step?: WalkthroughStep;
   readonly stepNumber: number;
   readonly stepCount: number;
+  readonly breadcrumbs: readonly StepBreadcrumb[];
+  readonly chapterChildren: readonly ChapterChildSummary[];
+  readonly inlineDiff: readonly InlineDiffLine[];
   readonly steps: readonly StepSummary[];
   readonly groups: readonly StepGroup[];
   readonly graph: StepGraph;
@@ -184,6 +347,13 @@ export interface ViewState {
   /** Set when the active session came from an older companion than the one installed. */
   readonly staleCompanion?: string;
   readonly uncoveredHunks: readonly ChangeHunk[];
+  readonly uncoveredFiles: readonly UncoveredFileGroup[];
   readonly excludedChanges: readonly ExcludedChange[];
+  readonly branchInfo: BranchInfo;
+  readonly generation: GenerationStatus;
+  readonly ask: AskStatus;
+  readonly threads: Readonly<Record<string, TargetThread>>;
+  readonly pendingAskTargetId?: string;
+  readonly pendingAskPrefill?: string;
   readonly error?: string;
 }

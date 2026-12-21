@@ -323,7 +323,7 @@ fn collect_changed_paths(workspace_root: &Path, head: Option<&str>) -> Result<BT
     Ok(paths)
 }
 
-fn add_nul_paths(paths: &mut BTreeSet<String>, bytes: &[u8]) {
+pub(crate) fn add_nul_paths(paths: &mut BTreeSet<String>, bytes: &[u8]) {
     for raw_path in bytes
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
@@ -386,7 +386,11 @@ fn is_git_submodule(
     .is_ok_and(|entry_type| entry_type.trim() == "commit")
 }
 
-fn is_generated_file(workspace_root: &Path, relative_path: &str, absolute_path: &Path) -> bool {
+pub(crate) fn is_generated_file(
+    workspace_root: &Path,
+    relative_path: &str,
+    absolute_path: &Path,
+) -> bool {
     let name = Path::new(relative_path)
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
@@ -430,7 +434,11 @@ fn has_generated_header(path: &Path) -> bool {
         || (header.contains("code generated") && header.contains("do not edit"))
 }
 
-fn repository_path(workspace_root: &Path, git_root: &Path, relative_path: &str) -> Result<String> {
+pub(crate) fn repository_path(
+    workspace_root: &Path,
+    git_root: &Path,
+    relative_path: &str,
+) -> Result<String> {
     let canonical_workspace = workspace_root
         .canonicalize()
         .map_err(|error| CodeWalkError::io(workspace_root, error))?;
@@ -448,7 +456,7 @@ fn repository_path(workspace_root: &Path, git_root: &Path, relative_path: &str) 
         .replace('\\', "/"))
 }
 
-fn read_text_candidate(path: &Path) -> std::result::Result<Vec<u8>, String> {
+pub(crate) fn read_text_candidate(path: &Path) -> std::result::Result<Vec<u8>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
     if metadata.len() > MAX_TEXT_FILE_SIZE {
         return Err(format!(
@@ -467,7 +475,7 @@ fn read_text_candidate(path: &Path) -> std::result::Result<Vec<u8>, String> {
 
 /// Converts a file pair into current-side hunks, each carrying the baseline text it
 /// replaced so that a step can show a "before" excerpt without a second Git call.
-fn diff_hunks(path: &str, old: &str, new: &str) -> Vec<HunkDetail> {
+pub(crate) fn diff_hunks(path: &str, old: &str, new: &str) -> Vec<HunkDetail> {
     let old = normalize_line_endings(old);
     let new = normalize_line_endings(new);
     let new_line_count = new.lines().count().max(1);
@@ -506,7 +514,7 @@ fn diff_hunks(path: &str, old: &str, new: &str) -> Vec<HunkDetail> {
         .collect()
 }
 
-fn normalize_line_endings(text: &str) -> Cow<'_, str> {
+pub(crate) fn normalize_line_endings(text: &str) -> Cow<'_, str> {
     if text.contains('\r') {
         Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
@@ -514,11 +522,11 @@ fn normalize_line_endings(text: &str) -> Cow<'_, str> {
     }
 }
 
-fn git_output(current_dir: &Path, arguments: &[&str]) -> Result<String> {
+pub(crate) fn git_output(current_dir: &Path, arguments: &[&str]) -> Result<String> {
     String::from_utf8(git_bytes(current_dir, arguments)?).map_err(Into::into)
 }
 
-fn git_bytes(current_dir: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git_bytes(current_dir: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .args(arguments)
         .current_dir(current_dir)

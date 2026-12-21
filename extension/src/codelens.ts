@@ -1,12 +1,14 @@
 import * as vscode from "vscode";
 
+import { messagesFor } from "./i18n.js";
 import type { WalkthroughPlayer } from "./player.js";
 
 /**
  * Puts the walkthrough next to the code.
  *
  * The sidebar explains one step at a time; these lenses show a reader who is already
- * looking at a file which parts of it the agent explained, and let them jump straight in.
+ * looking at a file which parts of it were explained, let them jump straight in, compare
+ * with before, or ask a follow-up question right from the editor.
  */
 export class StepCodeLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
   private readonly changeEmitter = new vscode.EventEmitter<void>();
@@ -22,6 +24,7 @@ export class StepCodeLensProvider implements vscode.CodeLensProvider, vscode.Dis
     if (document.uri.scheme !== "file") {
       return [];
     }
+    const messages = messagesFor(vscode.env.language);
     const located = this.player.locateSteps(document.uri.fsPath, document.getText());
     const lenses: vscode.CodeLens[] = [];
     for (const entry of located) {
@@ -35,11 +38,18 @@ export class StepCodeLensProvider implements vscode.CodeLensProvider, vscode.Dis
           arguments: [entry.step.id],
         }),
       );
+      lenses.push(
+        new vscode.CodeLens(range, {
+          command: "agentCodeWalk.askStep",
+          title: messages.askLensTitle,
+          arguments: [entry.step.id],
+        }),
+      );
       if (entry.step.previousText !== undefined) {
         lenses.push(
           new vscode.CodeLens(range, {
             command: "agentCodeWalk.showStepDiff",
-            title: "Compare with before",
+            title: messages.compare,
             arguments: [entry.step.id],
           }),
         );

@@ -4,8 +4,9 @@ import * as vscode from "vscode";
 
 import { type Messages, messagesFor } from "./i18n.js";
 import { VERSION } from "./installer.js";
-import type { ExplanationMode, ViewState } from "./types.js";
 import type { WalkthroughPlayer } from "./player.js";
+import { OVERVIEW_TARGET_ID } from "./threads.js";
+import type { ExplanationMode, ViewState } from "./types.js";
 
 type ViewMessage =
   | { readonly type: "next" }
@@ -14,18 +15,35 @@ type ViewMessage =
   | { readonly type: "setup" }
   | { readonly type: "delete" }
   | { readonly type: "showDiff" }
+  | { readonly type: "explainBranch" }
+  | { readonly type: "explainBranchWithBase" }
+  | { readonly type: "cancelGeneration" }
+  | { readonly type: "showOverview" }
+  | { readonly type: "startReading" }
+  | { readonly type: "returnToStep" }
+  | { readonly type: "copySummary" }
+  | { readonly type: "cancelAsk" }
   | { readonly type: "select"; readonly sessionId: string }
   | { readonly type: "selectStep"; readonly stepId: string }
   | { readonly type: "toggleStep"; readonly stepId: string }
   | { readonly type: "activateStep"; readonly stepId: string }
-  | { readonly type: "setMode"; readonly mode: ExplanationMode };
+  | { readonly type: "setMode"; readonly mode: ExplanationMode }
+  | {
+      readonly type: "openFile";
+      readonly path: string;
+      readonly startLine: number;
+      readonly endLine?: number;
+    }
+  | { readonly type: "ask"; readonly targetId: string; readonly question: string }
+  | { readonly type: "togglePin"; readonly targetId: string; readonly messageId: string }
+  | { readonly type: "toggleFlag"; readonly targetId: string };
 
 /**
  * Renders the walkthrough into every view registered for it.
  *
  * The same walkthrough is offered from two places, so more than one view can exist at a
- * time. They share this provider and the one player behind it, which is what keeps the
- * two entry points showing the same step rather than drifting into two sessions.
+ * time. They share this provider and the one player behind it, which keeps both entry
+ * points showing the exact same overview, step, and Q&A state.
  */
 export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly views = new Set<vscode.WebviewView>();
@@ -42,8 +60,6 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
 
   public resolveWebviewView(view: vscode.WebviewView): void {
     this.views.add(view);
-    // A view is disposed when its container is closed or moved. Dropping the reference
-    // keeps a later state update from posting into a webview that no longer exists.
     view.onDidDispose(() => this.views.delete(view));
     view.webview.options = {
       enableScripts: true,
@@ -76,6 +92,7 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
         break;
       case "refresh":
         await this.player.refresh();
+        await this.player.refreshBranchInfo();
         break;
       case "select":
         await this.player.select(message.sessionId);
@@ -94,6 +111,42 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
         break;
       case "showDiff":
         await this.player.showDiff();
+        break;
+      case "showOverview":
+        await this.player.showOverview();
+        break;
+      case "startReading":
+        await this.player.startReading();
+        break;
+      case "returnToStep":
+        await this.player.returnToCurrentStep();
+        break;
+      case "explainBranch":
+        await this.player.explainCurrentBranch();
+        break;
+      case "explainBranchWithBase":
+        await vscode.commands.executeCommand("agentCodeWalk.explainBranchWithBase");
+        break;
+      case "cancelGeneration":
+        this.player.cancelGeneration();
+        break;
+      case "openFile":
+        await this.player.openFileAt(message.path, message.startLine, message.endLine);
+        break;
+      case "ask":
+        await this.player.askQuestion(message.targetId, message.question);
+        break;
+      case "cancelAsk":
+        this.player.cancelAsk();
+        break;
+      case "togglePin":
+        await this.player.togglePin(message.targetId, message.messageId);
+        break;
+      case "toggleFlag":
+        await this.player.toggleFlagQuestion(message.targetId);
+        break;
+      case "copySummary":
+        await vscode.commands.executeCommand("agentCodeWalk.copyReviewSummary");
         break;
       case "setup":
         await vscode.commands.executeCommand("agentCodeWalk.setup");
@@ -116,7 +169,15 @@ export function parseMessage(value: unknown): ViewMessage {
     type === "refresh" ||
     type === "setup" ||
     type === "delete" ||
-    type === "showDiff"
+    type === "showDiff" ||
+    type === "explainBranch" ||
+    type === "explainBranchWithBase" ||
+    type === "cancelGeneration" ||
+    type === "showOverview" ||
+    type === "startReading" ||
+    type === "returnToStep" ||
+    type === "copySummary" ||
+    type === "cancelAsk"
   ) {
     return { type };
   }
@@ -131,6 +192,24 @@ export function parseMessage(value: unknown): ViewMessage {
   }
   if (type === "setMode" && "mode" in value && isMode(value.mode)) {
     return { type, mode: value.mode };
+  }
+  if (type === "openFile" && hasText(value, "path") && hasPositiveInteger(value, "startLine")) {
+    const endLine = hasPositiveInteger(value, "endLine") ? value.endLine : undefined;
+    return {
+      type,
+      path: value.path,
+      startLine: value.startLine,
+      ...(endLine === undefined ? {} : { endLine }),
+    };
+  }
+  if (type === "ask" && hasText(value, "targetId") && hasText(value, "question")) {
+    return { type, targetId: value.targetId, question: value.question };
+  }
+  if (type === "togglePin" && hasText(value, "targetId") && hasText(value, "messageId")) {
+    return { type, targetId: value.targetId, messageId: value.messageId };
+  }
+  if (type === "toggleFlag" && hasText(value, "targetId")) {
+    return { type, targetId: value.targetId };
   }
   throw new Error("Unsupported Agent CodeWalk webview message");
 }
@@ -150,17 +229,21 @@ function hasText<Key extends string>(
   );
 }
 
-/**
- * Serializes a value for use inside a `<script>` block.
- *
- * `JSON.stringify` alone is not enough: it leaves `</script>` intact, which would end the
- * block early and let the remaining text be parsed as markup.
- */
+function hasPositiveInteger<Key extends string>(
+  value: object,
+  key: Key,
+): value is Record<Key, number> & object {
+  if (!(key in value)) {
+    return false;
+  }
+  const candidate = (value as Record<string, unknown>)[key];
+  return typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 1;
+}
+
 function embedJson(value: unknown): string {
   return JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028");
 }
 
-/** Escapes text that is interpolated into markup rather than set through the DOM. */
 function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
@@ -189,13 +272,34 @@ export function html(messages: Messages = messagesFor("en")): string {
   <style nonce="${nonce}">${styles()}</style>
 </head>
 <body>
+  <section id="branch-bar" class="branch-bar" aria-label="${escapeHtml(messages.explainBranch)}">
+    <div class="branch-meta">
+      <span id="branch-pill" class="branch-pill muted"></span>
+      <span id="branch-dirty" class="dirty-pill" hidden></span>
+    </div>
+    <div class="branch-actions">
+      <button id="explain-branch" class="primary" type="button">${escapeHtml(messages.explainBranch)}</button>
+      <button id="choose-base" type="button">${escapeHtml(messages.chooseBase)}</button>
+    </div>
+    <div id="generation-box" class="generation-box" hidden>
+      <div class="generation-row">
+        <span class="spinner" aria-hidden="true"></span>
+        <span id="generation-stage" class="generation-stage"></span>
+        <button id="cancel-generation" type="button">${escapeHtml(messages.cancel)}</button>
+      </div>
+    </div>
+    <div id="generation-error" class="notice error" hidden></div>
+  </section>
+
   <div id="empty" class="onboarding">
     <h2>${escapeHtml(messages.emptyTitle)}</h2>
     <p class="muted">${escapeHtml(messages.emptyLead)}</p>
     <ol class="steps-help">
       ${messages.emptySteps.map((entry) => `<li>${entry}</li>`).join("\n      ")}
     </ol>
-    <button id="setup-primary" class="primary" type="button">${escapeHtml(messages.setupPrimary)}</button>
+    <div class="onboarding-actions">
+      <button id="setup-primary" type="button">${escapeHtml(messages.setupPrimary)}</button>
+    </div>
   </div>
 
   <main id="content" hidden>
@@ -205,56 +309,128 @@ export function html(messages: Messages = messagesFor("en")): string {
         <span id="kind-pill" class="pill" hidden></span>
         <button id="refresh" class="icon" type="button" title="${escapeHtml(messages.reload)}" aria-label="${escapeHtml(messages.reload)}">&#x21bb;</button>
       </div>
-      <div class="progress" role="group" aria-label="${escapeHtml(messages.progressLabel)}">
-        <div class="track"><div id="bar" class="bar"></div></div>
-        <span id="progress-label" class="progress-label"></span>
+      <div id="scope-meta" class="scope-meta muted" hidden></div>
+      <div class="panel-tabs" role="tablist" aria-label="${escapeHtml(messages.overview)}">
+        <button id="tab-overview" type="button" role="tab">${escapeHtml(messages.overviewTab)}</button>
+        <button id="tab-step" type="button" role="tab">${escapeHtml(messages.stepsTab)}</button>
       </div>
-      <div class="controls">
-        <button id="previous" type="button"><span aria-hidden="true">&#x2190;</span> ${escapeHtml(messages.previous)}</button>
-        <button id="next" class="primary" type="button">${escapeHtml(messages.next)} <span aria-hidden="true">&#x2192;</span></button>
-      </div>
-      <div class="segmented" role="radiogroup" aria-label="${escapeHtml(messages.allSteps)}">
-        <button id="mode-file" type="button" role="radio">${escapeHtml(messages.orderByFile)}</button>
-        <button id="mode-graph" type="button" role="radio">${escapeHtml(messages.orderByGraph)}</button>
-      </div>
-      <p class="hint muted">${escapeHtml(messages.keyboardHint)}</p>
     </header>
 
-    <section class="card" aria-labelledby="step-title">
-      <div class="card-top">
-        <span id="kind" class="badge"></span>
-        <span id="position" class="muted"></span>
-      </div>
-      <h2 id="step-title"></h2>
-      <button id="path" class="path" type="button" title="Open this location"></button>
-      <p id="explanation"></p>
-      <div class="card-actions">
-        <button id="diff" type="button" hidden>${escapeHtml(messages.compare)}</button>
-      </div>
-      <div id="flow-after" class="flow-after muted" hidden></div>
+    <section id="overview-panel" class="overview-panel" hidden>
+      <article class="card overview-card">
+        <div id="problem-block" hidden>
+          <h3 class="mini-heading">${escapeHtml(messages.problemHeading)}</h3>
+          <div id="overview-problem" class="rich-text"></div>
+        </div>
+        <h3 class="mini-heading">${escapeHtml(messages.designHeading)}</h3>
+        <div id="overview-design" class="rich-text"></div>
+        <div id="takeaways-block" hidden>
+          <h3 class="mini-heading">${escapeHtml(messages.takeawaysHeading)}</h3>
+          <ul id="overview-takeaways" class="takeaways"></ul>
+        </div>
+        <div class="card-actions">
+          <button id="start-reading" class="primary" type="button">${escapeHtml(messages.startReading)}</button>
+        </div>
+      </article>
+
+      <section id="diagram-section" class="card diagram-card" hidden>
+        <h3 class="mini-heading">${escapeHtml(messages.diagramHeading)}</h3>
+        <p class="hint muted">${escapeHtml(messages.diagramHint)}</p>
+        <div id="diagram-canvas" class="diagram-canvas">
+          <svg id="diagram-edges" class="diagram-edges" aria-hidden="true"></svg>
+          <div id="diagram-layers" class="diagram-layers"></div>
+        </div>
+      </section>
+
+      <section id="chapters-preview-section" class="card" hidden>
+        <h3 class="mini-heading">${escapeHtml(messages.chaptersHeading)}</h3>
+        <div id="chapters-preview" class="chapter-list"></div>
+      </section>
+
+      <details id="commits-section" class="fold-block" hidden>
+        <summary id="commits-summary">${escapeHtml(messages.commitsHeading)}</summary>
+        <ul id="commits-list" class="meta-list"></ul>
+      </details>
+
+      <details id="remaining-files-section" class="fold-block" hidden>
+        <summary id="remaining-files-summary"></summary>
+        <p class="hint muted">${escapeHtml(messages.remainingFilesHint)}</p>
+        <div id="remaining-files-list" class="remaining-files"></div>
+      </details>
+
+      <section id="overview-qa" class="qa-box"></section>
     </section>
 
-    <details id="overview" class="overview">
-      <summary>${escapeHtml(messages.overview)}</summary>
-      <p id="summary" class="muted"></p>
-    </details>
-
-    <div id="notices"></div>
-
-    <section class="list" aria-label="${escapeHtml(messages.allSteps)}">
-      <h3 class="section-title">${escapeHtml(messages.allSteps)}</h3>
-      <p id="graph-lead" class="hint muted" hidden>${escapeHtml(messages.graphLead)}</p>
-      <div id="steps"></div>
-      <div id="graph" class="graph" hidden>
-        <svg id="graph-edges" class="graph-edges" aria-hidden="true"></svg>
-        <div id="graph-rows"></div>
+    <section id="step-panel" class="step-panel">
+      <div class="step-nav">
+        <div class="progress" role="group" aria-label="${escapeHtml(messages.progressLabel)}">
+          <div class="track"><div id="bar" class="bar"></div></div>
+          <span id="progress-label" class="progress-label"></span>
+        </div>
+        <div class="controls">
+          <button id="previous" type="button"><span aria-hidden="true">&#x2190;</span> ${escapeHtml(messages.previous)}</button>
+          <button id="next" class="primary" type="button">${escapeHtml(messages.next)} <span aria-hidden="true">&#x2192;</span></button>
+        </div>
+        <div class="segmented" role="radiogroup" aria-label="${escapeHtml(messages.allSteps)}">
+          <button id="mode-file" type="button" role="radio">${escapeHtml(messages.orderByFile)}</button>
+          <button id="mode-graph" type="button" role="radio">${escapeHtml(messages.orderByGraph)}</button>
+        </div>
+        <p class="hint muted">${escapeHtml(messages.keyboardHint)}</p>
       </div>
+
+      <section class="card" aria-labelledby="step-title">
+        <div id="breadcrumbs" class="breadcrumbs" hidden></div>
+        <div class="card-top">
+          <div class="badge-group">
+            <span id="role-badge" class="badge role" hidden></span>
+            <span id="kind" class="badge"></span>
+          </div>
+          <div class="card-top-right">
+            <span id="position" class="muted"></span>
+            <button id="flag-step" class="mini-btn" type="button"></button>
+          </div>
+        </div>
+        <h2 id="step-title"></h2>
+        <button id="path" class="path" type="button" title="Open this location"></button>
+        <div id="explanation" class="rich-text"></div>
+        <div id="chapter-children" class="chapter-children" hidden></div>
+        <details id="inline-diff-box" class="inline-diff-box" hidden>
+          <summary>${escapeHtml(messages.inlineDiffToggle)}</summary>
+          <pre id="inline-diff-lines" class="inline-diff-lines"></pre>
+        </details>
+        <div class="card-actions">
+          <button id="enter-chapter" class="primary" type="button" hidden>${escapeHtml(messages.enterChapter)}</button>
+          <button id="diff" type="button" hidden>${escapeHtml(messages.compare)}</button>
+          <button id="return-step" type="button" hidden>${escapeHtml(messages.returnToStep)}</button>
+        </div>
+        <div id="flow-after" class="flow-after muted" hidden></div>
+      </section>
+
+      <section id="step-qa" class="qa-box"></section>
+
+      <details id="overview" class="overview">
+        <summary>${escapeHtml(messages.overview)}</summary>
+        <p id="summary" class="muted"></p>
+      </details>
+
+      <div id="notices"></div>
+
+      <section class="list" aria-label="${escapeHtml(messages.allSteps)}">
+        <h3 class="section-title">${escapeHtml(messages.allSteps)}</h3>
+        <p id="graph-lead" class="hint muted" hidden>${escapeHtml(messages.graphLead)}</p>
+        <div id="steps"></div>
+        <div id="graph" class="graph" hidden>
+          <svg id="graph-edges" class="graph-edges" aria-hidden="true"></svg>
+          <div id="graph-rows"></div>
+        </div>
+      </section>
     </section>
 
     <footer class="footer">
       <label class="field" for="sessions">${escapeHtml(messages.sessionLabel)}</label>
       <select id="sessions" aria-label="${escapeHtml(messages.sessionLabel)}"></select>
       <div class="footer-actions">
+        <button id="copy-summary" type="button">${escapeHtml(messages.copySummary)}</button>
         <button id="setup" type="button">${escapeHtml(messages.integrations)}</button>
         <button id="delete" type="button">${escapeHtml(messages.delete)}</button>
       </div>
@@ -262,6 +438,7 @@ export function html(messages: Messages = messagesFor("en")): string {
   </main>
   <script nonce="${nonce}">const MESSAGES = ${embedJson(messages)};
 const EXTENSION_VERSION = ${embedJson(VERSION)};
+const OVERVIEW_TARGET_ID = ${embedJson(OVERVIEW_TARGET_ID)};
 ${script()}</script>
 </body>
 </html>`;
@@ -273,18 +450,15 @@ function styles(): string {
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 0 12px 16px;
+      padding: 8px 12px 18px;
       color: var(--vscode-foreground);
       font: var(--vscode-font-size)/1.5 var(--vscode-font-family);
     }
     h1 { font-size: 1.08em; margin: 0; font-weight: 600; }
-    h2 { font-size: 1em; margin: 0 0 4px; font-weight: 600; }
-    h3 { font-size: .85em; margin: 0; font-weight: 600; }
+    h2 { font-size: 1em; margin: 0 0 6px; font-weight: 600; }
+    h3 { font-size: .84em; margin: 0; font-weight: 600; }
     p { margin: 0 0 8px; }
     .muted { color: var(--vscode-descriptionForeground); }
-    .header { position: sticky; top: 0; z-index: 2; padding-top: 12px; background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
-    .header-row { display: flex; align-items: flex-start; gap: 8px; }
-    .header-row h1 { flex: 1; overflow-wrap: anywhere; }
     button {
       font: inherit;
       color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
@@ -296,11 +470,48 @@ function styles(): string {
     }
     button:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground)); }
     button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
-    button:disabled { opacity: .4; cursor: default; }
+    button:disabled { opacity: .45; cursor: default; }
     button.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
     button.primary:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
     button.icon { padding: 2px 7px; line-height: 1.4; }
-    .progress { display: flex; align-items: center; gap: 8px; margin: 10px 0 8px; }
+    button.mini-btn { font-size: .74em; padding: 2px 7px; }
+    button.mini-btn.flagged { color: var(--vscode-editorWarning-foreground); border-color: var(--vscode-editorWarning-foreground); }
+
+    .branch-bar {
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      background: var(--vscode-editorWidget-background, transparent);
+    }
+    .branch-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; font-size: .82em; }
+    .branch-pill { font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
+    .dirty-pill { font-size: .85em; padding: 1px 6px; border-radius: 8px; color: var(--vscode-editorWarning-foreground); border: 1px solid currentColor; white-space: nowrap; }
+    .branch-actions { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+    .generation-box { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
+    .generation-row { display: flex; align-items: center; gap: 8px; font-size: .85em; }
+    .generation-stage { flex: 1; }
+    .spinner {
+      width: 10px; height: 10px; border-radius: 50%;
+      border: 2px solid var(--vscode-progressBar-background, var(--vscode-textLink-foreground));
+      border-top-color: transparent;
+      display: inline-block;
+      animation: spin .8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+    .header { position: sticky; top: 0; z-index: 3; padding: 6px 0 6px; background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+    .header-row { display: flex; align-items: flex-start; gap: 8px; }
+    .header-row h1 { flex: 1; overflow-wrap: anywhere; }
+    .scope-meta { font-size: .78em; font-family: var(--vscode-editor-font-family); margin-top: 4px; overflow-wrap: anywhere; }
+    .panel-tabs { display: grid; grid-template-columns: 1fr 1fr; margin-top: 8px; }
+    .panel-tabs button { border-radius: 0; font-size: .88em; padding: 5px 8px; }
+    .panel-tabs button:first-child { border-radius: 4px 0 0 4px; }
+    .panel-tabs button:last-child { border-radius: 0 4px 4px 0; border-left-width: 0; }
+    .panel-tabs button[aria-selected="true"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+
+    .progress { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
     .track { flex: 1; height: 4px; border-radius: 2px; background: var(--vscode-progressBar-background, var(--vscode-editorWidget-border)); opacity: .35; }
     .bar { height: 100%; width: 0; border-radius: 2px; background: var(--vscode-progressBar-background, var(--vscode-textLink-foreground)); opacity: 1; transition: width .15s ease-out; }
     .progress-label { font-size: .82em; font-variant-numeric: tabular-nums; color: var(--vscode-descriptionForeground); }
@@ -310,33 +521,142 @@ function styles(): string {
     .segmented button:first-child { border-radius: 4px 0 0 4px; }
     .segmented button:last-child { border-radius: 0 4px 4px 0; border-left-width: 0; }
     .segmented button[aria-checked="true"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-    .hint { font-size: .78em; margin: 2px 0 10px; }
+    .hint { font-size: .78em; margin: 2px 0 8px; }
+
     .card {
       border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
       border-radius: 6px;
       padding: 10px 12px;
       background: var(--vscode-editorWidget-background, transparent);
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
-    .card-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-    .badge { font-size: .72em; letter-spacing: .04em; text-transform: uppercase; padding: 2px 7px; border-radius: 10px; border: 1px solid currentColor; }
+    .mini-heading { text-transform: uppercase; letter-spacing: .04em; font-size: .72em; color: var(--vscode-descriptionForeground); margin: 0 0 5px; }
+    .overview-card .mini-heading:not(:first-child) { margin-top: 10px; }
+    .takeaways { margin: 0; padding-left: 16px; }
+    .takeaways li { margin-bottom: 4px; }
+
+    .diagram-canvas { position: relative; padding: 6px 2px; }
+    .diagram-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .diagram-edges path { fill: none; stroke: var(--vscode-textLink-foreground); stroke-width: 1.4; opacity: .75; }
+    .diagram-layers { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 18px; }
+    .diagram-layer { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+    .diagram-node {
+      flex: 1 1 110px;
+      max-width: 220px;
+      text-align: left;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+    }
+    .diagram-node.linked { border-color: var(--vscode-textLink-foreground); }
+    .diagram-node.active { outline: 2px solid var(--vscode-focusBorder); }
+    .diagram-node-label { display: block; font-weight: 600; font-size: .86em; }
+    .diagram-node-detail { display: block; font-size: .76em; color: var(--vscode-descriptionForeground); margin-top: 2px; }
+
+    .chapter-list, .chapter-children { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+    .chapter-btn {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+      width: 100%; text-align: left; padding: 6px 8px; border-radius: 4px;
+      background: none; border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+    }
+    .chapter-btn:hover { background: var(--vscode-list-hoverBackground); }
+    .chapter-btn-meta { font-size: .76em; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); }
+
+    .breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px; font-size: .76em; color: var(--vscode-descriptionForeground); }
+    .crumb-btn { border: 0; background: none; padding: 0; color: var(--vscode-textLink-foreground); font-size: inherit; }
+    .crumb-btn:hover { text-decoration: underline; background: none; }
+
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+    .badge-group, .card-top-right { display: flex; align-items: center; gap: 5px; }
+    .badge { font-size: .7em; letter-spacing: .04em; text-transform: uppercase; padding: 2px 6px; border-radius: 10px; border: 1px solid currentColor; }
+    .badge.role { color: var(--vscode-textLink-foreground); }
     .badge.context { color: var(--vscode-editorInfo-foreground, var(--vscode-descriptionForeground)); }
-    .pill { flex: none; font-size: .7em; letter-spacing: .04em; text-transform: uppercase; padding: 2px 7px; border-radius: 10px; color: var(--vscode-editorInfo-foreground, var(--vscode-descriptionForeground)); border: 1px solid currentColor; }
     .badge.add { color: var(--vscode-gitDecoration-addedResourceForeground); }
     .badge.modify { color: var(--vscode-gitDecoration-modifiedResourceForeground); }
     .badge.delete { color: var(--vscode-gitDecoration-deletedResourceForeground); }
     .badge.rename { color: var(--vscode-gitDecoration-renamedResourceForeground); }
+    .pill { flex: none; font-size: .7em; letter-spacing: .04em; text-transform: uppercase; padding: 2px 7px; border-radius: 10px; color: var(--vscode-editorInfo-foreground, var(--vscode-descriptionForeground)); border: 1px solid currentColor; }
+
     .path {
       display: block; width: 100%; text-align: left; padding: 0; margin: 0 0 8px;
       border: 0; background: none; color: var(--vscode-textLink-foreground);
-      font-family: var(--vscode-editor-font-family); font-size: .85em; overflow-wrap: anywhere;
+      font-family: var(--vscode-editor-font-family); font-size: .84em; overflow-wrap: anywhere;
     }
     .path:hover { text-decoration: underline; background: none; }
-    #explanation { white-space: pre-wrap; margin: 0; }
-    .card-actions { margin-top: 10px; display: flex; gap: 6px; }
+
+    .rich-text p { margin: 0 0 6px; }
+    .rich-text p:last-child { margin-bottom: 0; }
+    .rich-text ul { margin: 4px 0 6px; padding-left: 16px; }
+    .rich-text li { margin-bottom: 3px; }
+    .rich-text code {
+      font-family: var(--vscode-editor-font-family);
+      font-size: .9em;
+      padding: 1px 4px;
+      border-radius: 3px;
+      background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, .15));
+    }
+    .cite-link {
+      border: 0; background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, .15));
+      color: var(--vscode-textLink-foreground);
+      font-family: var(--vscode-editor-font-family);
+      font-size: .88em;
+      padding: 0 4px;
+      border-radius: 3px;
+    }
+    .cite-link:hover { text-decoration: underline; }
+
+    .inline-diff-box { margin-top: 8px; font-size: .84em; }
+    .inline-diff-box > summary { cursor: pointer; color: var(--vscode-descriptionForeground); }
+    .inline-diff-lines {
+      margin: 6px 0 0; padding: 6px; border-radius: 4px; overflow-x: auto;
+      font-family: var(--vscode-editor-font-family); font-size: .86em;
+      background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, .1));
+    }
+    .diff-line { display: block; white-space: pre; padding: 0 4px; }
+    .diff-line.add { background: var(--vscode-diffEditor-insertedLineBackground, rgba(40, 167, 69, .18)); }
+    .diff-line.remove { background: var(--vscode-diffEditor-removedLineBackground, rgba(220, 53, 69, .18)); }
+
+    .card-actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
     .card-actions:empty { margin: 0; }
     .flow-after { font-size: .8em; margin-top: 8px; }
-    .section-title { margin: 14px 0 6px; text-transform: uppercase; letter-spacing: .05em; font-size: .74em; color: var(--vscode-descriptionForeground); }
+
+    .qa-box {
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      border-radius: 6px;
+      padding: 9px 10px;
+      margin-bottom: 12px;
+      background: var(--vscode-editorWidget-background, transparent);
+    }
+    .qa-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+    .qa-messages { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+    .qa-msg { padding: 7px 9px; border-radius: 5px; font-size: .92em; border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
+    .qa-msg.user { background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, .1)); }
+    .qa-msg.pinned { border-color: var(--vscode-textLink-foreground); }
+    .qa-msg-top { display: flex; align-items: center; justify-content: space-between; font-size: .76em; color: var(--vscode-descriptionForeground); margin-bottom: 4px; }
+    .qa-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px; }
+    .qa-chip { font-size: .78em; padding: 3px 8px; border-radius: 12px; text-align: left; }
+    .qa-form { display: flex; gap: 6px; align-items: flex-end; }
+    .qa-input {
+      flex: 1; font: inherit; padding: 5px 8px; border-radius: 4px; resize: vertical; min-height: 32px;
+      color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+      border: 1px solid var(--vscode-input-border, var(--vscode-editorWidget-border));
+    }
+    .qa-status { display: flex; align-items: center; gap: 8px; font-size: .82em; margin-top: 6px; color: var(--vscode-descriptionForeground); }
+
+    .fold-block { margin: 0 0 10px; font-size: .9em; }
+    .fold-block > summary { cursor: pointer; color: var(--vscode-descriptionForeground); font-size: .84em; padding: 4px 0; }
+    .meta-list { margin: 4px 0 0; padding-left: 16px; font-size: .86em; }
+    .meta-list li { margin-bottom: 3px; }
+    .remaining-files { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
+    .remaining-file-btn {
+      display: flex; justify-content: space-between; gap: 8px; width: 100%; text-align: left;
+      padding: 4px 6px; border: 0; background: none; font-family: var(--vscode-editor-font-family); font-size: .82em;
+      color: var(--vscode-textLink-foreground);
+    }
+    .remaining-file-btn:hover { background: var(--vscode-list-hoverBackground); }
+
+    .section-title { margin: 12px 0 6px; text-transform: uppercase; letter-spacing: .05em; font-size: .74em; color: var(--vscode-descriptionForeground); }
     .group-path { font-family: var(--vscode-editor-font-family); font-size: .78em; color: var(--vscode-descriptionForeground); margin: 8px 0 3px; overflow-wrap: anywhere; }
     .row {
       display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: baseline;
@@ -348,16 +668,14 @@ function styles(): string {
     .row .index { font-variant-numeric: tabular-nums; font-size: .78em; opacity: .7; }
     .row .label { overflow-wrap: anywhere; }
     .node-row > .row { flex: 1; min-width: 0; margin-bottom: 0; }
-    /*
-     * A dot borrows only the kind color from the badge classes, so it must undo the pill
-     * chrome that comes with them, or it renders as an empty bordered capsule.
-     */
     .dot {
       display: inline-block; width: 6px; height: 6px; padding: 0; border: 0;
       border-radius: 50%; margin-right: 6px; vertical-align: middle;
       background: currentColor;
     }
-    .row .after { display: block; font-size: .76em; opacity: .75; }
+    .row-tag { margin-left: 5px; font-size: .74em; opacity: .82; }
+    .row-tag.question { color: var(--vscode-editorWarning-foreground); font-weight: 600; }
+
     .overview { margin: 0 0 12px; font-size: .92em; }
     .overview > summary {
       cursor: pointer; list-style: none; padding: 5px 0;
@@ -369,7 +687,7 @@ function styles(): string {
     .overview[open] > summary::before { transform: rotate(90deg); }
     .overview > summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
     .overview #summary { white-space: pre-wrap; margin: 2px 0 4px; }
-    /* The rail is a positioned stack: edges are painted in the gutter behind the rows. */
+
     .graph { position: relative; padding: 2px 0; }
     .graph-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     .graph-edges path { fill: none; stroke: var(--vscode-editorWidget-border, var(--vscode-panel-border)); stroke-width: 1.2; }
@@ -402,13 +720,15 @@ function styles(): string {
     }
     .node .index { font-variant-numeric: tabular-nums; font-size: .78em; opacity: .7; }
     .node .label { overflow-wrap: anywhere; }
+
     .notice { border-left: 3px solid var(--vscode-editorWarning-foreground); padding: 6px 0 6px 8px; margin: 8px 0; font-size: .86em; }
     .notice.error { border-left-color: var(--vscode-editorError-foreground); }
     .notice ul { margin: 4px 0 0; padding-left: 16px; }
     .notice code { font-family: var(--vscode-editor-font-family); }
-    .onboarding { padding-top: 16px; }
+    .onboarding { padding-top: 8px; }
     .steps-help { padding-left: 18px; margin: 10px 0 14px; }
     .steps-help li { margin-bottom: 5px; }
+    .onboarding-actions { display: flex; gap: 8px; }
     .footer { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
     .field { display: block; font-size: .74em; text-transform: uppercase; letter-spacing: .05em; color: var(--vscode-descriptionForeground); margin-bottom: 4px; }
     select {
@@ -416,8 +736,8 @@ function styles(): string {
       color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background);
       border: 1px solid var(--vscode-dropdown-border, transparent);
     }
-    .footer-actions { display: flex; gap: 6px; margin-top: 8px; }
-    .footer-actions button { flex: 1; }
+    .footer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .footer-actions button { flex: 1 1 auto; }
   `;
 }
 
@@ -426,22 +746,45 @@ function script(): string {
     const vscodeApi = acquireVsCodeApi();
     const byId = (id) => document.getElementById(id);
     let state;
+    let draftByTarget = {};
+    let jumpedToCitation = false;
 
     const send = (type, extra) => vscodeApi.postMessage(Object.assign({ type: type }, extra || {}));
-    byId('next').addEventListener('click', () => send('next'));
-    byId('previous').addEventListener('click', () => send('previous'));
+    byId('explain-branch').addEventListener('click', () => send('explainBranch'));
+    byId('choose-base').addEventListener('click', () => send('explainBranchWithBase'));
+    byId('cancel-generation').addEventListener('click', () => send('cancelGeneration'));
+    byId('tab-overview').addEventListener('click', () => send('showOverview'));
+    byId('tab-step').addEventListener('click', () => send('startReading'));
+    byId('start-reading').addEventListener('click', () => send('startReading'));
+    byId('next').addEventListener('click', () => { jumpedToCitation = false; send('next'); });
+    byId('previous').addEventListener('click', () => { jumpedToCitation = false; send('previous'); });
     byId('refresh').addEventListener('click', () => send('refresh'));
     byId('setup').addEventListener('click', () => send('setup'));
     byId('setup-primary').addEventListener('click', () => send('setup'));
     byId('delete').addEventListener('click', () => send('delete'));
+    byId('copy-summary').addEventListener('click', () => send('copySummary'));
     byId('diff').addEventListener('click', () => send('showDiff'));
+    byId('return-step').addEventListener('click', () => { jumpedToCitation = false; send('returnToStep'); });
     byId('mode-file').addEventListener('click', () => send('setMode', { mode: 'file' }));
     byId('mode-graph').addEventListener('click', () => send('setMode', { mode: 'graph' }));
-    window.addEventListener('resize', () => { if (state && state.mode === 'graph') drawEdges(); });
+    byId('flag-step').addEventListener('click', () => {
+      if (state && state.step) send('toggleFlag', { targetId: state.step.id });
+    });
+    byId('enter-chapter').addEventListener('click', () => {
+      if (state && state.chapterChildren && state.chapterChildren.length > 0) {
+        send('selectStep', { stepId: state.chapterChildren[0].id });
+      }
+    });
+    window.addEventListener('resize', () => {
+      if (!state) return;
+      if (state.panel === 'step' && state.mode === 'graph') drawEdges();
+      if (state.panel === 'overview') drawDiagramEdges();
+    });
     byId('path').addEventListener('click', () => {
       if (state && state.step) send('selectStep', { stepId: state.step.id });
     });
     byId('sessions').addEventListener('change', (event) => {
+      jumpedToCitation = false;
       send('select', { sessionId: event.target.value });
     });
 
@@ -460,37 +803,595 @@ function script(): string {
       });
     }
 
+    /** Renders plain text with safe lightweight Markdown and clickable path:line citations. */
+    function renderRichText(container, value) {
+      const raw = String(value || '');
+      const blocks = raw.split(/\\n\\s*\\n/);
+      const children = [];
+      blocks.forEach((block) => {
+        const lines = block.split('\\n').filter((line) => line.length > 0);
+        if (lines.length === 0) return;
+        const allBullets = lines.every((line) => /^\\s*[-*]\\s+/.test(line));
+        if (allBullets) {
+          const ul = document.createElement('ul');
+          lines.forEach((line) => {
+            const li = document.createElement('li');
+            appendInlineRich(li, line.replace(/^\\s*[-*]\\s+/, ''));
+            ul.appendChild(li);
+          });
+          children.push(ul);
+        } else {
+          const p = document.createElement('p');
+          lines.forEach((line, idx) => {
+            if (idx > 0) p.appendChild(document.createElement('br'));
+            appendInlineRich(p, line);
+          });
+          children.push(p);
+        }
+      });
+      container.replaceChildren.apply(container, children);
+    }
+
+    function appendInlineRich(parent, line) {
+      const tokenRe = /(\`[^\`]+\`|\\*\\*[^*]+\\*\\*)/g;
+      let last = 0;
+      let match;
+      while ((match = tokenRe.exec(line)) !== null) {
+        if (match.index > last) appendCitations(parent, line.slice(last, match.index));
+        const token = match[0];
+        if (token.startsWith('\`')) {
+          const inner = token.slice(1, -1);
+          const cite = parseCitation(inner);
+          if (cite) {
+            parent.appendChild(citationButton(inner, cite));
+          } else {
+            const code = document.createElement('code');
+            code.textContent = inner;
+            parent.appendChild(code);
+          }
+        } else if (token.startsWith('**')) {
+          const strong = document.createElement('strong');
+          strong.textContent = token.slice(2, -2);
+          parent.appendChild(strong);
+        }
+        last = tokenRe.lastIndex;
+      }
+      if (last < line.length) appendCitations(parent, line.slice(last));
+    }
+
+    function parseCitation(textValue) {
+      const m = /^([A-Za-z0-9._-]+(?:\\/[A-Za-z0-9._-]+)+\\.[A-Za-z0-9]+):(\\d+)(?:-(\\d+))?$/.exec(textValue.trim());
+      if (!m) return null;
+      return {
+        path: m[1],
+        startLine: Number(m[2]),
+        endLine: m[3] ? Number(m[3]) : undefined,
+      };
+    }
+
+    function appendCitations(parent, chunk) {
+      const citeRe = /\\b([A-Za-z0-9._-]+(?:\\/[A-Za-z0-9._-]+)+\\.[A-Za-z0-9]+):(\\d+)(?:-(\\d+))?\\b/g;
+      let last = 0;
+      let match;
+      while ((match = citeRe.exec(chunk)) !== null) {
+        if (match.index > last) parent.appendChild(document.createTextNode(chunk.slice(last, match.index)));
+        parent.appendChild(citationButton(match[0], {
+          path: match[1],
+          startLine: Number(match[2]),
+          endLine: match[3] ? Number(match[3]) : undefined,
+        }));
+        last = citeRe.lastIndex;
+      }
+      if (last < chunk.length) parent.appendChild(document.createTextNode(chunk.slice(last)));
+    }
+
+    function citationButton(label, cite) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cite-link';
+      btn.textContent = label;
+      btn.addEventListener('click', () => {
+        jumpedToCitation = true;
+        send('openFile', cite);
+        if (byId('return-step')) byId('return-step').hidden = false;
+      });
+      return btn;
+    }
+
     function render() {
-      const hasStep = Boolean(state.step);
-      byId('empty').hidden = hasStep;
-      byId('content').hidden = !hasStep;
+      renderBranchBar();
+      const hasSession = Boolean(state.activeSessionId && state.stepCount > 0);
+      byId('empty').hidden = hasSession;
+      byId('content').hidden = !hasSession;
       renderSessions();
-      renderNotices();
-      if (!hasStep) return;
+      if (!hasSession) return;
 
       text('title', state.title);
       text('summary', state.summary);
-      text('step-title', state.step.title);
-      text('explanation', state.step.explanation);
-      text('path', state.step.path + ':' + state.step.anchor.startLine + '-' + state.step.anchor.endLine);
-      text('kind', MESSAGES.kinds[state.step.changeKind] || state.step.changeKind);
-      byId('kind').className = 'badge ' + state.step.changeKind;
-      const isExplanation = state.kind === 'explanation';
-      byId('kind-pill').hidden = !isExplanation;
-      text('kind-pill', MESSAGES.explanationLabel);
+      const kindPill = byId('kind-pill');
+      if (state.kind === 'branch') {
+        kindPill.hidden = false;
+        text('kind-pill', MESSAGES.branchLabel);
+      } else if (state.kind === 'explanation') {
+        kindPill.hidden = false;
+        text('kind-pill', MESSAGES.explanationLabel);
+      } else {
+        kindPill.hidden = true;
+      }
+
+      const scopeMeta = byId('scope-meta');
+      if (state.branchScope) {
+        const s = state.branchScope;
+        scopeMeta.hidden = false;
+        scopeMeta.textContent = s.branch + ' \u2190 ' + s.baseRef +
+          '  \u00b7  ' + s.commits.length + ' commits  \u00b7  ' +
+          s.changedFileCount + ' files  (+' + s.additions + '/-' + s.deletions + ')';
+      } else {
+        scopeMeta.hidden = true;
+      }
+
+      const isOverview = state.panel === 'overview';
+      byId('tab-overview').setAttribute('aria-selected', String(isOverview));
+      byId('tab-step').setAttribute('aria-selected', String(!isOverview));
+      text('tab-step', MESSAGES.stepsTab + ' (' + state.stepNumber + '/' + state.stepCount + ')');
+      byId('overview-panel').hidden = !isOverview;
+      byId('step-panel').hidden = isOverview;
+
+      if (isOverview) {
+        renderOverviewPanel();
+      } else {
+        renderStepPanel();
+      }
+      renderNotices();
+    }
+
+    function renderBranchBar() {
+      const info = state.branchInfo || { isGitRepo: false, baseCandidates: [], dirtyFileCount: 0 };
+      const gen = state.generation || { running: false };
+      if (info.isGitRepo) {
+        const base = info.defaultBaseRef ? (' vs ' + info.defaultBaseRef) : '';
+        text('branch-pill', '\u2387 ' + (info.branch || 'HEAD') + base);
+      } else {
+        text('branch-pill', MESSAGES.noGitRepo);
+      }
+      const dirty = byId('branch-dirty');
+      if (info.isGitRepo && info.dirtyFileCount > 0) {
+        dirty.hidden = false;
+        dirty.textContent = format(MESSAGES.dirtyFiles, info.dirtyFileCount);
+      } else {
+        dirty.hidden = true;
+      }
+      byId('explain-branch').disabled = Boolean(gen.running) || !info.isGitRepo;
+      byId('choose-base').disabled = Boolean(gen.running) || !info.isGitRepo;
+      byId('generation-box').hidden = !gen.running;
+      if (gen.running) {
+        const agentTag = gen.agent ? (' [' + gen.agent + ']') : '';
+        text('generation-stage', (gen.stage || MESSAGES.generatingTitle) + agentTag);
+      }
+      const errBox = byId('generation-error');
+      errBox.hidden = !gen.error;
+      if (gen.error) errBox.textContent = gen.error;
+    }
+
+    function renderOverviewPanel() {
+      const overview = state.overview;
+      byId('problem-block').hidden = !(overview && overview.problem);
+      if (overview && overview.problem) {
+        renderRichText(byId('overview-problem'), overview.problem);
+      }
+      renderRichText(byId('overview-design'), (overview && overview.design) || state.summary || '');
+
+      const takeaways = (overview && overview.takeaways) || [];
+      byId('takeaways-block').hidden = takeaways.length === 0;
+      const takeawayList = byId('overview-takeaways');
+      takeawayList.replaceChildren.apply(takeawayList, takeaways.map((entry) => {
+        const li = document.createElement('li');
+        appendInlineRich(li, entry);
+        return li;
+      }));
+
+      renderDiagram(overview && overview.diagram);
+      renderChaptersPreview();
+      renderCommits();
+      renderRemainingFiles();
+      renderQaBox(byId('overview-qa'), OVERVIEW_TARGET_ID, MESSAGES.overviewAskSuggestions);
+    }
+
+    function renderDiagram(diagram) {
+      const section = byId('diagram-section');
+      if (!diagram || !diagram.nodes || diagram.nodes.length === 0) {
+        section.hidden = true;
+        return;
+      }
+      section.hidden = false;
+      const levels = computeDiagramLevels(diagram.nodes, diagram.edges || []);
+      const grouped = [];
+      diagram.nodes.forEach((node) => {
+        const lvl = levels[node.id] || 0;
+        if (!grouped[lvl]) grouped[lvl] = [];
+        grouped[lvl].push(node);
+      });
+      const layersEl = byId('diagram-layers');
+      layersEl.replaceChildren.apply(layersEl, grouped.filter(Boolean).map((layerNodes) => {
+        const row = document.createElement('div');
+        row.className = 'diagram-layer';
+        layerNodes.forEach((node) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'diagram-node' + (node.stepId ? ' linked' : '');
+          btn.dataset.nodeId = node.id;
+          if (!node.stepId) btn.disabled = true;
+          const lbl = document.createElement('span');
+          lbl.className = 'diagram-node-label';
+          lbl.textContent = node.label;
+          btn.appendChild(lbl);
+          if (node.detail) {
+            const det = document.createElement('span');
+            det.className = 'diagram-node-detail';
+            det.textContent = node.detail;
+            btn.appendChild(det);
+          }
+          if (node.stepId) {
+            btn.addEventListener('click', () => send('selectStep', { stepId: node.stepId }));
+          }
+          row.appendChild(btn);
+        });
+        return row;
+      }));
+      requestAnimationFrame(drawDiagramEdges);
+    }
+
+    function computeDiagramLevels(nodes, edges) {
+      const indeg = {};
+      const outgoing = {};
+      nodes.forEach((n) => { indeg[n.id] = 0; outgoing[n.id] = []; });
+      edges.forEach((e) => {
+        if (outgoing[e.from] && e.to in indeg) {
+          outgoing[e.from].push(e.to);
+          indeg[e.to] += 1;
+        }
+      });
+      const levels = {};
+      const queue = nodes.filter((n) => indeg[n.id] === 0).map((n) => n.id);
+      queue.forEach((id) => { levels[id] = 0; });
+      while (queue.length > 0) {
+        const curr = queue.shift();
+        const nextLvl = (levels[curr] || 0) + 1;
+        (outgoing[curr] || []).forEach((to) => {
+          levels[to] = Math.max(levels[to] || 0, nextLvl);
+          indeg[to] -= 1;
+          if (indeg[to] === 0) queue.push(to);
+        });
+      }
+      nodes.forEach((n) => { if (levels[n.id] === undefined) levels[n.id] = 0; });
+      return levels;
+    }
+
+    function drawDiagramEdges() {
+      const svg = byId('diagram-edges');
+      const canvas = byId('diagram-canvas');
+      const diagram = state && state.overview && state.overview.diagram;
+      if (!diagram || !canvas || byId('diagram-section').hidden) return;
+      const origin = canvas.getBoundingClientRect();
+      const boxes = {};
+      Array.prototype.forEach.call(canvas.querySelectorAll('.diagram-node[data-node-id]'), (el) => {
+        const r = el.getBoundingClientRect();
+        boxes[el.dataset.nodeId] = {
+          cx: r.left - origin.left + r.width / 2,
+          top: r.top - origin.top,
+          bottom: r.bottom - origin.top,
+        };
+      });
+      const shapes = [];
+      (diagram.edges || []).forEach((edge) => {
+        const a = boxes[edge.from];
+        const b = boxes[edge.to];
+        if (!a || !b) return;
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        const midY = (a.bottom + b.top) / 2;
+        path.setAttribute('d',
+          'M' + a.cx + ' ' + a.bottom +
+          ' C' + a.cx + ' ' + midY + ' ' + b.cx + ' ' + midY + ' ' + b.cx + ' ' + b.top);
+        shapes.push(path);
+      });
+      svg.replaceChildren.apply(svg, shapes);
+    }
+
+    function renderChaptersPreview() {
+      const roots = (state.steps || []).filter((s) => s.depth === 0);
+      const section = byId('chapters-preview-section');
+      section.hidden = roots.length === 0;
+      const container = byId('chapters-preview');
+      container.replaceChildren.apply(container, roots.map((root) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chapter-btn';
+        const left = document.createElement('span');
+        left.textContent = root.title;
+        const right = document.createElement('span');
+        right.className = 'chapter-btn-meta';
+        const parts = [];
+        if (root.path) parts.push(root.path);
+        if (root.messageCount > 0) parts.push('\ud83d\udcac ' + root.messageCount);
+        right.textContent = parts.join(' \u00b7 ');
+        btn.appendChild(left);
+        btn.appendChild(right);
+        btn.addEventListener('click', () => send('selectStep', { stepId: root.id }));
+        return btn;
+      }));
+    }
+
+    function renderCommits() {
+      const commits = (state.branchScope && state.branchScope.commits) || [];
+      const section = byId('commits-section');
+      section.hidden = commits.length === 0;
+      text('commits-summary', MESSAGES.commitsHeading + ' (' + commits.length + ')');
+      const list = byId('commits-list');
+      list.replaceChildren.apply(list, commits.map((commit) => {
+        const li = document.createElement('li');
+        const code = document.createElement('code');
+        code.textContent = commit.sha;
+        li.appendChild(code);
+        li.appendChild(document.createTextNode(' ' + commit.subject));
+        return li;
+      }));
+    }
+
+    function renderRemainingFiles() {
+      const files = state.uncoveredFiles || [];
+      const section = byId('remaining-files-section');
+      section.hidden = state.kind !== 'branch' || files.length === 0;
+      text('remaining-files-summary', format(MESSAGES.remainingFilesTitle, files.length));
+      const container = byId('remaining-files-list');
+      container.replaceChildren.apply(container, files.map((file) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'remaining-file-btn';
+        const name = document.createElement('span');
+        name.textContent = file.path;
+        const meta = document.createElement('span');
+        meta.className = 'muted';
+        meta.textContent = 'L' + file.firstLine + ' (' + file.hunkCount + ')';
+        btn.appendChild(name);
+        btn.appendChild(meta);
+        btn.addEventListener('click', () => send('openFile', { path: file.path, startLine: file.firstLine }));
+        return btn;
+      }));
+    }
+
+    function renderStepPanel() {
+      if (!state.step) return;
+      const step = state.step;
+      const conceptual = !step.path || !step.anchor;
+
+      renderBreadcrumbs();
+      const roleBadge = byId('role-badge');
+      if (step.role) {
+        roleBadge.hidden = false;
+        roleBadge.textContent = MESSAGES.roles[step.role] || step.role;
+      } else {
+        roleBadge.hidden = true;
+      }
+      text('kind', MESSAGES.kinds[step.changeKind] || step.changeKind);
+      byId('kind').className = 'badge ' + step.changeKind;
+      byId('kind').hidden = conceptual && Boolean(step.role);
+
       text('position', format(MESSAGES.stepCounter, state.stepNumber, state.stepCount));
       text('progress-label', state.stepNumber + '/' + state.stepCount);
       byId('bar').style.width = (state.stepCount === 0 ? 0 : (state.stepNumber / state.stepCount) * 100) + '%';
       byId('previous').disabled = state.stepNumber <= 1;
       byId('next').disabled = state.stepNumber >= state.stepCount;
+
+      const stepThread = (state.threads && state.threads[step.id]) || { reviewState: 'unread', messages: [] };
+      const flagBtn = byId('flag-step');
+      const flagged = stepThread.reviewState === 'question';
+      flagBtn.textContent = flagged ? MESSAGES.flaggedQuestion : MESSAGES.flagQuestion;
+      flagBtn.className = flagged ? 'mini-btn flagged' : 'mini-btn';
+
+      text('step-title', step.title);
+      const pathBtn = byId('path');
+      if (conceptual) {
+        pathBtn.hidden = true;
+      } else {
+        pathBtn.hidden = false;
+        text('path', step.path + ':' + step.anchor.startLine + '-' + step.anchor.endLine);
+      }
+
+      renderRichText(byId('explanation'), step.explanation);
+      renderChapterChildren(conceptual);
+      renderInlineDiff();
+
+      byId('enter-chapter').hidden = !(conceptual && state.chapterChildren && state.chapterChildren.length > 0);
       byId('diff').hidden = !state.canShowDiff;
+      byId('return-step').hidden = conceptual || !jumpedToCitation;
 
       byId('mode-file').setAttribute('aria-checked', String(state.mode === 'file'));
       byId('mode-graph').setAttribute('aria-checked', String(state.mode === 'graph'));
 
       renderFlowAfter();
+      renderQaBox(byId('step-qa'), step.id, MESSAGES.askSuggestions);
       renderSteps();
       renderGraph();
+    }
+
+    function renderBreadcrumbs() {
+      const el = byId('breadcrumbs');
+      const crumbs = state.breadcrumbs || [];
+      el.hidden = crumbs.length === 0;
+      const items = [];
+      crumbs.forEach((crumb, idx) => {
+        if (idx > 0) items.push(document.createTextNode(' \u203a '));
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'crumb-btn';
+        btn.textContent = crumb.title;
+        btn.addEventListener('click', () => send('selectStep', { stepId: crumb.id }));
+        items.push(btn);
+      });
+      el.replaceChildren.apply(el, items);
+    }
+
+    function renderChapterChildren(conceptual) {
+      const container = byId('chapter-children');
+      const list = state.chapterChildren || [];
+      container.hidden = !conceptual || list.length === 0;
+      if (container.hidden) return;
+      container.replaceChildren.apply(container, list.map((child) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chapter-btn';
+        const left = document.createElement('span');
+        left.textContent = child.title;
+        const right = document.createElement('span');
+        right.className = 'chapter-btn-meta';
+        right.textContent = child.path ? (child.path + (child.startLine ? ':' + child.startLine : '')) : '';
+        btn.appendChild(left);
+        btn.appendChild(right);
+        btn.addEventListener('click', () => send('selectStep', { stepId: child.id }));
+        return btn;
+      }));
+    }
+
+    function renderInlineDiff() {
+      const box = byId('inline-diff-box');
+      const lines = state.inlineDiff || [];
+      box.hidden = lines.length === 0;
+      if (lines.length === 0) return;
+      const pre = byId('inline-diff-lines');
+      pre.replaceChildren.apply(pre, lines.map((entry) => {
+        const span = document.createElement('span');
+        span.className = 'diff-line ' + entry.kind;
+        const prefix = entry.kind === 'add' ? '+ ' : entry.kind === 'remove' ? '- ' : '  ';
+        span.textContent = prefix + entry.text;
+        return span;
+      }));
+    }
+
+    function renderQaBox(container, targetId, suggestions) {
+      const thread = (state.threads && state.threads[targetId]) || { reviewState: 'unread', messages: [] };
+      const ask = state.ask || { running: false };
+      const isAskingHere = ask.running && ask.targetId === targetId;
+
+      const wrapper = document.createDocumentFragment();
+      const header = document.createElement('div');
+      header.className = 'qa-header';
+      const heading = document.createElement('h3');
+      heading.className = 'mini-heading';
+      heading.textContent = MESSAGES.askHeading + (thread.messages.length > 0 ? (' (' + thread.messages.length + ')') : '');
+      header.appendChild(heading);
+      wrapper.appendChild(header);
+
+      if (thread.messages.length > 0) {
+        const msgList = document.createElement('div');
+        msgList.className = 'qa-messages';
+        thread.messages.forEach((msg) => {
+          const item = document.createElement('div');
+          item.className = 'qa-msg ' + msg.role + (msg.pinned ? ' pinned' : '');
+          const top = document.createElement('div');
+          top.className = 'qa-msg-top';
+          const who = document.createElement('span');
+          who.textContent = msg.role === 'user'
+            ? MESSAGES.userLabel
+            : MESSAGES.assistantLabel + (msg.agent ? (' \u00b7 ' + msg.agent) : '');
+          top.appendChild(who);
+          if (msg.role === 'assistant') {
+            const pin = document.createElement('button');
+            pin.type = 'button';
+            pin.className = 'mini-btn';
+            pin.textContent = msg.pinned ? MESSAGES.pinnedNote : MESSAGES.pinNote;
+            pin.addEventListener('click', () => send('togglePin', { targetId: targetId, messageId: msg.id }));
+            top.appendChild(pin);
+          }
+          item.appendChild(top);
+          const body = document.createElement('div');
+          body.className = 'rich-text';
+          renderRichText(body, msg.text);
+          item.appendChild(body);
+          msgList.appendChild(item);
+        });
+        wrapper.appendChild(msgList);
+      } else {
+        const chips = document.createElement('div');
+        chips.className = 'qa-chips';
+        (suggestions || []).forEach((prompt) => {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'qa-chip';
+          chip.disabled = Boolean(ask.running);
+          chip.textContent = prompt;
+          chip.addEventListener('click', () => send('ask', { targetId: targetId, question: prompt }));
+          chips.appendChild(chip);
+        });
+        wrapper.appendChild(chips);
+      }
+
+      const form = document.createElement('form');
+      form.className = 'qa-form';
+      const input = document.createElement('textarea');
+      input.className = 'qa-input';
+      input.rows = 1;
+      input.placeholder = MESSAGES.askPlaceholder;
+      input.disabled = Boolean(ask.running);
+      if (state.pendingAskTargetId === targetId && state.pendingAskPrefill) {
+        draftByTarget[targetId] = state.pendingAskPrefill;
+      }
+      input.value = draftByTarget[targetId] || '';
+      input.addEventListener('input', () => { draftByTarget[targetId] = input.value; });
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          submitQuestion();
+        }
+      });
+
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'submit';
+      sendBtn.className = 'primary';
+      sendBtn.disabled = Boolean(ask.running);
+      sendBtn.textContent = MESSAGES.askSend;
+
+      function submitQuestion() {
+        const q = input.value.trim();
+        if (!q || ask.running) return;
+        draftByTarget[targetId] = '';
+        input.value = '';
+        send('ask', { targetId: targetId, question: q });
+      }
+
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        submitQuestion();
+      });
+      form.appendChild(input);
+      form.appendChild(sendBtn);
+      wrapper.appendChild(form);
+
+      if (isAskingHere) {
+        const status = document.createElement('div');
+        status.className = 'qa-status';
+        const sp = document.createElement('span');
+        sp.className = 'spinner';
+        const lbl = document.createElement('span');
+        lbl.textContent = MESSAGES.askThinking;
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'mini-btn';
+        cancelBtn.textContent = MESSAGES.cancel;
+        cancelBtn.addEventListener('click', () => send('cancelAsk'));
+        status.appendChild(sp);
+        status.appendChild(lbl);
+        status.appendChild(cancelBtn);
+        wrapper.appendChild(status);
+      }
+
+      if (ask.error && ask.targetId === targetId) {
+        wrapper.appendChild(notice(ask.error, true));
+      }
+
+      container.replaceChildren(wrapper);
+      if (state.pendingAskTargetId === targetId) {
+        input.focus();
+      }
     }
 
     function renderSessions() {
@@ -498,12 +1399,18 @@ function script(): string {
       select.replaceChildren.apply(select, state.sessions.map((session) => {
         const option = document.createElement('option');
         option.value = session.id;
-        const label = session.kind === 'explanation' ? MESSAGES.explanationLabel : MESSAGES.changeLabel;
-        option.textContent = label + '  ·  ' + session.title + '  ·  ' + session.stepCount + ' ' + MESSAGES.stepUnit;
+        const label = session.kind === 'branch'
+          ? MESSAGES.branchLabel
+          : session.kind === 'explanation'
+            ? MESSAGES.explanationLabel
+            : MESSAGES.changeLabel;
+        const branchTag = session.branch ? (' [' + session.branch + ']') : '';
+        option.textContent = label + branchTag + '  \u00b7  ' + session.title + '  \u00b7  ' + session.stepCount + ' ' + MESSAGES.stepUnit;
         option.selected = session.id === state.activeSessionId;
         return option;
       }));
       byId('delete').disabled = !state.activeSessionId;
+      byId('copy-summary').disabled = !state.activeSessionId;
     }
 
     function renderFlowAfter() {
@@ -517,6 +1424,26 @@ function script(): string {
         return match ? match.title : id;
       });
       container.textContent = MESSAGES.runsAfter + titles.join(', ');
+    }
+
+    function appendStepMetaBadges(label, step) {
+      if (step.messageCount > 0) {
+        const count = document.createElement('span');
+        count.className = 'row-tag';
+        count.textContent = '\ud83d\udcac' + step.messageCount;
+        label.appendChild(count);
+      }
+      if (step.reviewState === 'question') {
+        const flag = document.createElement('span');
+        flag.className = 'row-tag question';
+        flag.textContent = '?';
+        label.appendChild(flag);
+      } else if (step.reviewState === 'read') {
+        const done = document.createElement('span');
+        done.className = 'row-tag';
+        done.textContent = '\u2713';
+        label.appendChild(done);
+      }
     }
 
     function stepRow(step) {
@@ -537,9 +1464,10 @@ function script(): string {
       dot.className = 'dot badge ' + step.changeKind;
       label.appendChild(dot);
       label.appendChild(document.createTextNode(step.title));
+      appendStepMetaBadges(label, step);
       row.appendChild(index);
       row.appendChild(label);
-      row.addEventListener('click', () => send('activateStep', { stepId: step.id }));
+      row.addEventListener('click', () => { jumpedToCitation = false; send('activateStep', { stepId: step.id }); });
       wrapper.appendChild(row);
       return wrapper;
     }
@@ -557,21 +1485,15 @@ function script(): string {
       container.replaceChildren.apply(container, children);
     }
 
-    /** Gutter geometry, in pixels. Must match the padding renderGraph sets on a row. */
     var LANE_WIDTH = 13;
     var LANE_INSET = 8;
-
     function laneX(lane) { return LANE_INSET + lane * LANE_WIDTH; }
 
-    /** The control that opens a step, or an invisible placeholder keeping rows aligned. */
     function twistyFor(node) {
       const twisty = document.createElement('button');
       twisty.type = 'button';
       twisty.className = 'twisty';
       if (node.hasChildren) {
-        // One glyph that turns, rather than two that swap: the open state is expressed
-        // once, by aria-expanded, so what the reader sees and what a screen reader is
-        // told cannot drift apart.
         const chevron = document.createElement('span');
         chevron.className = 'chevron';
         chevron.textContent = '\u25b8';
@@ -579,7 +1501,6 @@ function script(): string {
         twisty.setAttribute('aria-expanded', String(Boolean(node.expanded)));
         twisty.setAttribute('aria-label', node.title);
         twisty.addEventListener('click', (event) => {
-          // The row underneath opens the step; this control is the only way to fold it.
           event.stopPropagation();
           send('toggleStep', { stepId: node.id });
         });
@@ -591,7 +1512,6 @@ function script(): string {
       return twisty;
     }
 
-    /** A row is a step; a parent also gets a twisty that opens the steps detailing it. */
     function graphNode(node, gutter) {
       const row = document.createElement('div');
       row.className = 'node-row';
@@ -604,7 +1524,7 @@ function script(): string {
       button.className = 'node';
       button.dataset.stepId = node.id;
       button.setAttribute('aria-current', String(Boolean(node.active)));
-      button.title = node.title + ' — ' + node.path;
+      button.title = node.path ? (node.title + ' \u2014 ' + node.path) : node.title;
       const index = document.createElement('span');
       index.className = 'index';
       index.textContent = String(node.position);
@@ -620,9 +1540,10 @@ function script(): string {
         count.textContent = String(node.childCount);
         label.appendChild(count);
       }
+      appendStepMetaBadges(label, node);
       button.appendChild(index);
       button.appendChild(label);
-      button.addEventListener('click', () => send('activateStep', { stepId: node.id }));
+      button.addEventListener('click', () => { jumpedToCitation = false; send('activateStep', { stepId: node.id }); });
 
       row.appendChild(twisty);
       row.appendChild(button);
@@ -635,20 +1556,15 @@ function script(): string {
       byId('graph-lead').hidden = !isGraph;
       byId('steps').hidden = isGraph;
       if (!isGraph) return;
-      // Every row is indented past the whole gutter so the rail stays a straight column
-      // no matter which lane a step sits in.
       const gutter = laneX(Math.max(state.graph.laneCount, 1)) + 4;
       const container = byId('graph-rows');
       container.replaceChildren.apply(
         container,
         state.graph.nodes.map((node) => graphNode(node, gutter))
       );
-      // Row heights are only known once the browser has laid the text out, so the rail
-      // is painted on the next frame rather than during this render.
       requestAnimationFrame(drawEdges);
     }
 
-    /** Draws the rail: a marker per step, and a lane elbow per dependency. */
     function drawEdges() {
       const svg = byId('graph-edges');
       const graph = byId('graph');
@@ -674,8 +1590,6 @@ function script(): string {
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         const startX = laneX(lanes[edge.from] || 0);
         const endX = laneX(lanes[edge.to] || 0);
-        // Run down the predecessor's lane, then elbow across into the successor's just
-        // above its row, so a lane change is always visible as one short curve.
         const turn = Math.max(from.y, to.top - 10);
         path.setAttribute('d',
           'M' + startX + ' ' + from.y +
@@ -723,14 +1637,14 @@ function script(): string {
         boxes.push(notice(format(MESSAGES.staleCompanionNotice, state.staleCompanion, EXTENSION_VERSION), true));
       }
       if (state.degradedBaseline) boxes.push(notice(MESSAGES.degradedNotice, false));
-      if (state.uncoveredHunks && state.uncoveredHunks.length > 0) {
+      if (state.kind !== 'branch' && state.uncoveredHunks && state.uncoveredHunks.length > 0) {
         boxes.push(notice(MESSAGES.uncoveredNotice, false, state.uncoveredHunks.map(
           (hunk) => hunk.path + ':' + hunk.startLine + '-' + hunk.endLine
         )));
       }
       if (state.excludedChanges && state.excludedChanges.length > 0) {
         boxes.push(notice(MESSAGES.excludedNotice, false, state.excludedChanges.map(
-          (change) => change.path + ' — ' + change.reason
+          (change) => change.path + ' \u2014 ' + change.reason
         )));
       }
       container.replaceChildren.apply(container, boxes);

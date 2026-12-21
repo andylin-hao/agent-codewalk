@@ -14,11 +14,13 @@ use crate::{
         calculate_changes, create_baseline, create_degraded_baseline, detect_renamed_destinations,
         resolve_workspace_path, validate_non_empty,
     },
+    branch::calculate_branch_diff,
     model::{
-        BeginTaskRequest, BeginTaskResult, ChangeHunk, ChangeKind, CodeAnchor, HunkDetail,
-        PublishExplanationRequest, PublishWalkthroughRequest, PublishWalkthroughResult,
-        ResolvedStep, StepInput, TaskStatusResult, Walkthrough, WalkthroughAgent, WalkthroughKind,
-        WalkthroughStep, WalkthroughTask,
+        BeginTaskRequest, BeginTaskResult, BranchDiffInspection, ChangeHunk, ChangeKind,
+        CodeAnchor, HunkDetail, InspectBranchDiffRequest, OverviewDiagram,
+        PublishBranchWalkthroughRequest, PublishExplanationRequest, PublishWalkthroughRequest,
+        PublishWalkthroughResult, ResolvedStep, StepInput, StepRole, TaskStatusResult, Walkthrough,
+        WalkthroughAgent, WalkthroughKind, WalkthroughOverview, WalkthroughStep, WalkthroughTask,
     },
     storage::Storage,
 };
@@ -27,13 +29,22 @@ const MAX_STEPS: usize = 500;
 const MAX_IDENTIFIER_CHARACTERS: usize = 100;
 const MAX_TITLE_CHARACTERS: usize = 200;
 const MAX_EXPLANATION_CHARACTERS: usize = 10_000;
+const MAX_PROBLEM_CHARACTERS: usize = 4_000;
+const MAX_TAKEAWAYS: usize = 20;
+const MAX_TAKEAWAY_CHARACTERS: usize = 500;
+const MAX_DIAGRAM_NODES: usize = 30;
+const MAX_DIAGRAM_EDGES: usize = 60;
+const MAX_DIAGRAM_LABEL_CHARACTERS: usize = 120;
+const MAX_DIAGRAM_DETAIL_CHARACTERS: usize = 300;
+const MAX_DIAGRAM_EDGE_LABEL_CHARACTERS: usize = 100;
 const MAX_PREVIOUS_TEXT_CHARACTERS: usize = 4_000;
 /// How deep a walkthrough may nest. Two levels is the shape the skill recommends; this
 /// only bounds recursion so a malformed request cannot blow the stack.
 const MAX_DEPTH: u32 = 8;
 const WORKSPACE_ENVIRONMENT_VARIABLE: &str = "AGENT_CODEWALK_WORKSPACE";
 
-/// Implements task capture and walkthrough publication independently from MCP transport.
+/// Implements task capture, branch inspection, and walkthrough publication independently
+/// from MCP transport.
 #[derive(Clone, Debug)]
 pub struct CodeWalkService {
     workspace_root: PathBuf,
@@ -82,6 +93,136 @@ impl CodeWalkService {
             workspace_root: manifest.workspace_root,
             started_at: manifest.started_at,
             degraded_baseline: manifest.degraded_baseline,
+            warnings,
+        })
+    }
+
+    /// Inspects the current Git branch diff against its merge base without publishing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the workspace is not a Git repository, has no `HEAD`, the
+    /// requested `base_ref` is invalid or missing, or Git commands fail.
+    pub fn inspect_branch_diff(
+        &self,
+        request: &InspectBranchDiffRequest,
+    ) -> Result<BranchDiffInspection> {
+        let include_working_tree = request.include_working_tree.unwrap_or(true);
+        let data = calculate_branch_diff(
+            &self.workspace_root,
+            request.base_ref.as_deref(),
+            include_working_tree,
+        )?;
+        Ok(BranchDiffInspection {
+            workspace_root: self.workspace_root.to_string_lossy().into_owned(),
+            branch: data.scope.branch,
+            base_ref: data.scope.base_ref,
+            merge_base: data.scope.merge_base,
+            head_commit: data.scope.head_commit,
+            include_working_tree: data.scope.include_working_tree,
+            commits: data.scope.commits,
+            files: data.files,
+            excluded_changes: data.diff.excluded,
+            total_files: data.scope.changed_file_count,
+            total_additions: data.scope.additions,
+            total_deletions: data.scope.deletions,
+        })
+    }
+
+    /// Validates and persists a pure core-narrative walkthrough for the current Git branch.
+    ///
+    /// Unlike a task walkthrough, uncovered hunks are intentionally allowed and stored for
+    /// on-demand inspection so the narrative can stay focused on the core design and logic.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the workspace has no branch diff, the protocol input is
+    /// invalid, an anchor does not exist, or the flow graph contains a cycle.
+    pub fn publish_branch_walkthrough(
+        &self,
+        request: PublishBranchWalkthroughRequest,
+    ) -> Result<PublishWalkthroughResult> {
+        if let Some(goal) = &request.goal {
+            validate_non_empty("goal", goal)?;
+        }
+        let step_ids = validate_common(
+            &request.title,
+            &request.summary,
+            request.overview.as_ref(),
+            &request.steps,
+        )?;
+        let _ = step_ids;
+        let include_working_tree = request.include_working_tree.unwrap_or(true);
+        let branch_data = calculate_branch_diff(
+            &self.workspace_root,
+            request.base_ref.as_deref(),
+            include_working_tree,
+        )?;
+        if branch_data.diff.details.is_empty() && branch_data.diff.excluded.is_empty() {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "no changes were found on branch `{}` relative to `{}`",
+                branch_data.scope.branch, branch_data.scope.base_ref
+            )));
+        }
+
+        let resolved = resolve_hierarchy(&request.steps)?;
+        let uncovered = uncovered_hunks(&resolved, &branch_data.diff.details);
+        let mut steps = Vec::with_capacity(resolved.len());
+        for step in resolved {
+            steps.push(self.enrich_step(step, &branch_data.diff.details, &branch_data.renamed)?);
+        }
+        let file_order = file_order(&steps);
+        let flow_order = flow_order(&steps, &file_order)?;
+        let created_at = Utc::now().to_rfc3339();
+        let walkthrough_id = Uuid::new_v4().to_string();
+        let default_goal = format!(
+            "Explain branch {} relative to {}",
+            branch_data.scope.branch, branch_data.scope.base_ref
+        );
+        let walkthrough = Walkthrough {
+            schema_version: 1,
+            companion_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            kind: WalkthroughKind::Branch,
+            id: walkthrough_id.clone(),
+            workspace_fingerprint: Storage::workspace_fingerprint(&self.workspace_root),
+            title: request.title,
+            summary: request.summary,
+            overview: request.overview,
+            branch_scope: Some(branch_data.scope),
+            agent: WalkthroughAgent {
+                kind: request.agent,
+                session_id: request.session_id,
+            },
+            task: WalkthroughTask {
+                id: format!("branch-{walkthrough_id}"),
+                goal: request.goal.unwrap_or(default_goal),
+                started_at: created_at.clone(),
+                completed_at: created_at.clone(),
+            },
+            created_at,
+            steps,
+            file_order,
+            flow_order,
+            changed_hunks: branch_data.diff.hunks(),
+            uncovered_hunks: uncovered,
+            excluded_changes: branch_data.diff.excluded,
+            degraded_baseline: false,
+        };
+        let session_path =
+            self.storage
+                .write_session(&self.workspace_root, &walkthrough_id, &walkthrough)?;
+
+        let mut warnings = Vec::new();
+        if !walkthrough.excluded_changes.is_empty() {
+            warnings
+                .push("Some binary, large, or generated changes are listed separately.".to_owned());
+        }
+        Ok(PublishWalkthroughResult {
+            walkthrough_id,
+            session_path: session_path.to_string_lossy().into_owned(),
+            step_count: walkthrough.steps.len(),
+            changed_hunk_count: walkthrough.changed_hunks.len(),
+            excluded_changes: walkthrough.excluded_changes,
             warnings,
         })
     }
@@ -151,6 +292,8 @@ impl CodeWalkService {
             workspace_fingerprint: Storage::workspace_fingerprint(&self.workspace_root),
             title: request.title,
             summary: request.summary,
+            overview: request.overview,
+            branch_scope: None,
             agent: WalkthroughAgent {
                 kind: manifest.agent,
                 session_id: manifest.session_id,
@@ -176,23 +319,7 @@ impl CodeWalkService {
         self.storage
             .delete_task(&self.workspace_root, &manifest.id)?;
 
-        let mut warnings = Vec::new();
-        if walkthrough.degraded_baseline {
-            warnings
-                .push("The walkthrough was published without a complete Git baseline.".to_owned());
-        }
-        if !walkthrough.excluded_changes.is_empty() {
-            warnings.push(
-                "Some binary, large, or unsupported changes are listed but not highlighted."
-                    .to_owned(),
-            );
-        }
-        if !walkthrough.uncovered_hunks.is_empty() {
-            warnings.push(format!(
-                "No step explains these changes: {}.",
-                describe_hunks(&walkthrough.uncovered_hunks)
-            ));
-        }
+        let warnings = change_walkthrough_warnings(&walkthrough);
         Ok(PublishWalkthroughResult {
             walkthrough_id,
             session_path: session_path.to_string_lossy().into_owned(),
@@ -206,8 +333,8 @@ impl CodeWalkService {
     /// Publishes a tour of code that this task did not modify.
     ///
     /// Analysis and explanation requests produce no diff, so there is no baseline to
-    /// record, nothing to validate coverage against, and no previous text to show. The
-    /// steps must still point at code that exists in this workspace.
+    /// record, nothing to validate coverage against, and no previous text to show. Every
+    /// anchored step must point at code that exists in this workspace.
     ///
     /// # Errors
     ///
@@ -217,7 +344,12 @@ impl CodeWalkService {
         &self,
         request: PublishExplanationRequest,
     ) -> Result<PublishWalkthroughResult> {
-        validate_common(&request.title, &request.summary, &request.steps)?;
+        validate_common(
+            &request.title,
+            &request.summary,
+            request.overview.as_ref(),
+            &request.steps,
+        )?;
         validate_non_empty("topic", &request.topic)?;
 
         let mut steps = Vec::with_capacity(request.steps.len());
@@ -236,6 +368,8 @@ impl CodeWalkService {
             workspace_fingerprint: Storage::workspace_fingerprint(&self.workspace_root),
             title: request.title,
             summary: request.summary,
+            overview: request.overview,
+            branch_scope: None,
             agent: WalkthroughAgent {
                 kind: request.agent,
                 session_id: request.session_id,
@@ -318,29 +452,41 @@ impl CodeWalkService {
         self.storage.pending_task_count(&self.workspace_root)
     }
 
-    /// Builds a step for a tour, which must point at code that exists right now.
+    /// Builds a step for a tour, which must point at code that exists right now unless it
+    /// is a conceptual chapter parent.
     fn explanation_step(&self, step: ResolvedStep) -> Result<WalkthroughStep> {
-        let input = &step.input;
-        let normalized_path = input.path.replace('\\', "/");
+        let Some(normalized_path) = step.path else {
+            return Ok(conceptual_step(step));
+        };
+        let (start_line, end_line) = step.range.ok_or_else(|| {
+            CodeWalkError::InvalidRequest("anchored step missing range".to_owned())
+        })?;
         let absolute_path = resolve_workspace_path(&self.workspace_root, &normalized_path)?;
         if !absolute_path.is_file() {
             return Err(CodeWalkError::InvalidRequest(format!(
                 "explanation step {} points at {}, which is not a file in this workspace",
-                input.id, input.path
+                step.input.id, normalized_path
             )));
         }
         let content = fs::read_to_string(&absolute_path)
             .map_err(|error| CodeWalkError::io(&absolute_path, error))?;
-        let anchor = make_anchor(&content, &step)?;
+        let anchor = make_anchor(
+            &content,
+            &step.input,
+            &normalized_path,
+            start_line,
+            end_line,
+        )?;
         Ok(WalkthroughStep {
             id: step.input.id,
             parent_id: step.input.parent_id,
             depth: step.depth,
-            path: normalized_path,
+            role: step.input.role,
+            path: Some(normalized_path),
             title: step.input.title,
             explanation: step.input.explanation,
             change_kind: ChangeKind::Context,
-            anchor,
+            anchor: Some(anchor),
             flow_after: step.input.flow_after,
             target_available: true,
             previous_text: None,
@@ -353,24 +499,35 @@ impl CodeWalkService {
         details: &[HunkDetail],
         renamed: &BTreeSet<String>,
     ) -> Result<WalkthroughStep> {
-        let input = &step.input;
-        let normalized_path = input.path.replace('\\', "/");
+        let Some(normalized_path) = step.path else {
+            return Ok(conceptual_step(step));
+        };
+        let (start_line, end_line) = step.range.ok_or_else(|| {
+            CodeWalkError::InvalidRequest("anchored step missing range".to_owned())
+        })?;
         let absolute_path = resolve_workspace_path(&self.workspace_root, &normalized_path)?;
         let (target_available, anchor) = if absolute_path.is_file() {
             let content = fs::read_to_string(&absolute_path)
                 .map_err(|error| CodeWalkError::io(&absolute_path, error))?;
-            (true, make_anchor(&content, &step)?)
+            (
+                true,
+                make_anchor(
+                    &content,
+                    &step.input,
+                    &normalized_path,
+                    start_line,
+                    end_line,
+                )?,
+            )
         } else {
-            if step.start_line != 1 || step.end_line != 1 {
+            if start_line != 1 || end_line != 1 {
                 return Err(CodeWalkError::InvalidRequest(format!(
-                    "deleted target {} must use the fallback range 1..1",
-                    input.path
+                    "deleted target {normalized_path} must use the fallback range 1..1",
                 )));
             }
-            (false, make_deleted_anchor(input))
+            (false, make_deleted_anchor(&step.input))
         };
-        let overlapping =
-            overlapping_details(&normalized_path, step.start_line, step.end_line, details);
+        let overlapping = overlapping_details(&normalized_path, start_line, end_line, details);
         let change_kind = if renamed.contains(&normalized_path) {
             ChangeKind::Rename
         } else {
@@ -380,15 +537,52 @@ impl CodeWalkService {
             id: step.input.id,
             parent_id: step.input.parent_id,
             depth: step.depth,
-            path: normalized_path,
+            role: step.input.role,
+            path: Some(normalized_path),
             title: step.input.title,
             explanation: step.input.explanation,
             change_kind,
-            anchor,
+            anchor: Some(anchor),
             flow_after: step.input.flow_after,
             target_available,
             previous_text: previous_text(&overlapping),
         })
+    }
+}
+
+fn change_walkthrough_warnings(walkthrough: &Walkthrough) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if walkthrough.degraded_baseline {
+        warnings.push("The walkthrough was published without a complete Git baseline.".to_owned());
+    }
+    if !walkthrough.excluded_changes.is_empty() {
+        warnings.push(
+            "Some binary, large, or unsupported changes are listed but not highlighted.".to_owned(),
+        );
+    }
+    if !walkthrough.uncovered_hunks.is_empty() {
+        warnings.push(format!(
+            "No step explains these changes: {}.",
+            describe_hunks(&walkthrough.uncovered_hunks)
+        ));
+    }
+    warnings
+}
+
+fn conceptual_step(step: ResolvedStep) -> WalkthroughStep {
+    WalkthroughStep {
+        id: step.input.id,
+        parent_id: step.input.parent_id,
+        depth: step.depth,
+        role: Some(step.input.role.unwrap_or(StepRole::Chapter)),
+        path: None,
+        title: step.input.title,
+        explanation: step.input.explanation,
+        change_kind: ChangeKind::Context,
+        anchor: None,
+        flow_after: step.input.flow_after,
+        target_available: false,
+        previous_text: None,
     }
 }
 
@@ -428,60 +622,47 @@ fn validate_publish_request(request: &PublishWalkthroughRequest) -> Result<()> {
     if let Some(goal) = &request.goal {
         validate_non_empty("goal", goal)?;
     }
-    validate_common(&request.title, &request.summary, &request.steps)
+    validate_common(
+        &request.title,
+        &request.summary,
+        request.overview.as_ref(),
+        &request.steps,
+    )?;
+    Ok(())
 }
 
-/// Validates the parts a change walkthrough and an explanation share.
-fn validate_common(title: &str, summary: &str, steps: &[StepInput]) -> Result<()> {
-    let request = CommonRequest {
-        title,
-        summary,
-        steps,
-    };
-    validate_non_empty("title", request.title)?;
-    validate_non_empty("summary", request.summary)?;
-    if request.title.chars().count() > MAX_TITLE_CHARACTERS {
-        return Err(CodeWalkError::InvalidRequest(format!(
-            "title must contain at most {MAX_TITLE_CHARACTERS} characters"
-        )));
-    }
-    if request.summary.chars().count() > MAX_EXPLANATION_CHARACTERS {
-        return Err(CodeWalkError::InvalidRequest(format!(
-            "summary must contain at most {MAX_EXPLANATION_CHARACTERS} characters"
-        )));
-    }
-    if request.steps.is_empty() {
+/// Validates the parts shared across change, branch, and explanation publications.
+fn validate_common<'a>(
+    title: &str,
+    summary: &str,
+    overview: Option<&WalkthroughOverview>,
+    steps: &'a [StepInput],
+) -> Result<BTreeSet<&'a str>> {
+    validate_bounded("title", title, MAX_TITLE_CHARACTERS)?;
+    validate_bounded("summary", summary, MAX_EXPLANATION_CHARACTERS)?;
+    if steps.is_empty() {
         return Err(CodeWalkError::InvalidRequest(
             "at least one walkthrough step is required".to_owned(),
         ));
     }
-    if request.steps.len() > MAX_STEPS {
+    if steps.len() > MAX_STEPS {
         return Err(CodeWalkError::InvalidRequest(format!(
             "a walkthrough may contain at most {MAX_STEPS} steps"
         )));
     }
     let mut identifiers = BTreeSet::new();
-    for step in request.steps {
-        validate_non_empty("step.id", &step.id)?;
-        validate_non_empty("step.path", &step.path)?;
-        validate_non_empty("step.title", &step.title)?;
-        validate_non_empty("step.explanation", &step.explanation)?;
-        if step.id.chars().count() > MAX_IDENTIFIER_CHARACTERS {
-            return Err(CodeWalkError::InvalidRequest(format!(
-                "step id must contain at most {MAX_IDENTIFIER_CHARACTERS} characters"
-            )));
+    for step in steps {
+        validate_bounded("step.id", &step.id, MAX_IDENTIFIER_CHARACTERS)?;
+        if let Some(path) = &step.path {
+            validate_non_empty("step.path", path)?;
         }
-        if step.title.chars().count() > MAX_TITLE_CHARACTERS {
-            return Err(CodeWalkError::InvalidRequest(format!(
-                "step title must contain at most {MAX_TITLE_CHARACTERS} characters"
-            )));
-        }
-        if step.explanation.chars().count() > MAX_EXPLANATION_CHARACTERS {
-            return Err(CodeWalkError::InvalidRequest(format!(
-                "step explanation must contain at most {MAX_EXPLANATION_CHARACTERS} characters"
-            )));
-        }
-        if !identifiers.insert(&step.id) {
+        validate_bounded("step.title", &step.title, MAX_TITLE_CHARACTERS)?;
+        validate_bounded(
+            "step.explanation",
+            &step.explanation,
+            MAX_EXPLANATION_CHARACTERS,
+        )?;
+        if !identifiers.insert(step.id.as_str()) {
             return Err(CodeWalkError::InvalidRequest(format!(
                 "duplicate step id: {}",
                 step.id
@@ -502,45 +683,140 @@ fn validate_common(title: &str, summary: &str, steps: &[StepInput]) -> Result<()
             )));
         }
     }
+    if let Some(overview) = overview {
+        validate_overview(overview, &identifiers)?;
+    }
+    Ok(identifiers)
+}
+
+fn validate_overview(overview: &WalkthroughOverview, step_ids: &BTreeSet<&str>) -> Result<()> {
+    validate_bounded(
+        "overview.problem",
+        &overview.problem,
+        MAX_PROBLEM_CHARACTERS,
+    )?;
+    validate_bounded(
+        "overview.design",
+        &overview.design,
+        MAX_EXPLANATION_CHARACTERS,
+    )?;
+    if overview.takeaways.len() > MAX_TAKEAWAYS {
+        return Err(CodeWalkError::InvalidRequest(format!(
+            "overview.takeaways may contain at most {MAX_TAKEAWAYS} items"
+        )));
+    }
+    for takeaway in &overview.takeaways {
+        validate_bounded("overview.takeaways", takeaway, MAX_TAKEAWAY_CHARACTERS)?;
+    }
+    if let Some(diagram) = &overview.diagram {
+        validate_diagram(diagram, step_ids)?;
+    }
     Ok(())
 }
 
-/// The fields both publication paths validate identically.
-struct CommonRequest<'a> {
-    title: &'a str,
-    summary: &'a str,
-    steps: &'a [StepInput],
+fn validate_diagram(diagram: &OverviewDiagram, step_ids: &BTreeSet<&str>) -> Result<()> {
+    if diagram.nodes.is_empty() || diagram.nodes.len() > MAX_DIAGRAM_NODES {
+        return Err(CodeWalkError::InvalidRequest(format!(
+            "overview.diagram.nodes must contain between 1 and {MAX_DIAGRAM_NODES} items"
+        )));
+    }
+    if diagram.edges.len() > MAX_DIAGRAM_EDGES {
+        return Err(CodeWalkError::InvalidRequest(format!(
+            "overview.diagram.edges may contain at most {MAX_DIAGRAM_EDGES} items"
+        )));
+    }
+    let mut node_ids = BTreeSet::new();
+    for node in &diagram.nodes {
+        validate_bounded(
+            "overview.diagram.nodes.id",
+            &node.id,
+            MAX_IDENTIFIER_CHARACTERS,
+        )?;
+        validate_bounded(
+            "overview.diagram.nodes.label",
+            &node.label,
+            MAX_DIAGRAM_LABEL_CHARACTERS,
+        )?;
+        if let Some(detail) = &node.detail {
+            validate_bounded(
+                "overview.diagram.nodes.detail",
+                detail,
+                MAX_DIAGRAM_DETAIL_CHARACTERS,
+            )?;
+        }
+        if !node_ids.insert(node.id.as_str()) {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "duplicate diagram node id: {}",
+                node.id
+            )));
+        }
+        if let Some(step_id) = &node.step_id
+            && !step_ids.contains(step_id.as_str())
+        {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "diagram node {} references unknown step: {step_id}",
+                node.id
+            )));
+        }
+    }
+    for edge in &diagram.edges {
+        if !node_ids.contains(edge.from.as_str()) {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "diagram edge references unknown diagram node: {}",
+                edge.from
+            )));
+        }
+        if !node_ids.contains(edge.to.as_str()) {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "diagram edge references unknown diagram node: {}",
+                edge.to
+            )));
+        }
+        if edge.from == edge.to {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "diagram edge cannot connect node {} to itself",
+                edge.from
+            )));
+        }
+        if let Some(label) = &edge.label {
+            validate_bounded(
+                "overview.diagram.edges.label",
+                label,
+                MAX_DIAGRAM_EDGE_LABEL_CHARACTERS,
+            )?;
+        }
+    }
+    Ok(())
 }
 
-/// Returns every changed hunk that no step overlaps, in publication order.
+fn validate_bounded(field: &str, value: &str, maximum: usize) -> Result<()> {
+    validate_non_empty(field, value)?;
+    if value.chars().count() > maximum {
+        return Err(CodeWalkError::InvalidRequest(format!(
+            "{field} must contain at most {maximum} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Returns every changed hunk that no anchored step overlaps, in publication order.
 fn uncovered_hunks(steps: &[ResolvedStep], details: &[HunkDetail]) -> Vec<ChangeHunk> {
     details
         .iter()
         .map(|detail| &detail.hunk)
         .filter(|hunk| {
             !steps.iter().any(|step| {
-                step.input.path.replace('\\', "/") == hunk.path
-                    && ranges_overlap(
-                        step.start_line,
-                        step.end_line,
-                        hunk.start_line,
-                        hunk.end_line,
-                    )
+                let (Some(path), Some((start, end))) = (step.path.as_deref(), step.range) else {
+                    return false;
+                };
+                path == hunk.path && ranges_overlap(start, end, hunk.start_line, hunk.end_line)
             })
         })
         .cloned()
         .collect()
 }
 
-/// Settles the parent/child structure and every step's line range.
-///
-/// Four things are decided here, all of which later stages then assume. A parent must
-/// exist and the chain must terminate, so the tree is a tree. Depth is bounded, so
-/// recursion is bounded. `flowAfter` may only name a sibling, which keeps the execution
-/// order a property of one level rather than a graph across the whole walkthrough. And a
-/// step with children may omit its range, inheriting the block of its first leaf
-/// descendant in the same file, so an agent is not forced to invent a range for a
-/// heading that is genuinely represented by the first thing under it.
+/// Settles the parent/child structure and every step's code range (or conceptual status).
 fn resolve_hierarchy(steps: &[StepInput]) -> Result<Vec<ResolvedStep>> {
     let index: BTreeMap<&str, usize> = steps
         .iter()
@@ -586,6 +862,22 @@ fn resolve_hierarchy(steps: &[StepInput]) -> Result<Vec<ResolvedStep>> {
         depths[position] = depth;
     }
 
+    validate_sibling_flow(steps, &index)?;
+
+    let mut resolved = Vec::with_capacity(steps.len());
+    for position in 0..steps.len() {
+        resolved.push(resolve_single_step(
+            steps,
+            &index,
+            position,
+            has_children[position],
+            depths[position],
+        )?);
+    }
+    Ok(resolved)
+}
+
+fn validate_sibling_flow(steps: &[StepInput], index: &BTreeMap<&str, usize>) -> Result<()> {
     for step in steps {
         for predecessor in &step.flow_after {
             let at = index.get(predecessor.as_str()).ok_or_else(|| {
@@ -603,46 +895,79 @@ fn resolve_hierarchy(steps: &[StepInput]) -> Result<Vec<ResolvedStep>> {
             }
         }
     }
+    Ok(())
+}
 
-    let mut resolved = Vec::with_capacity(steps.len());
-    for (position, step) in steps.iter().enumerate() {
-        let (start_line, end_line) = match (step.start_line, step.end_line) {
-            (Some(start), Some(end)) => (start, end),
-            (None, None) if has_children[position] => inherited_range(steps, &index, position)?,
-            _ => {
-                return Err(CodeWalkError::InvalidRequest(format!(
-                    "step {} must give both startLine and endLine; only a step with children may \
-                     omit them",
-                    step.id
-                )));
-            }
-        };
-        if start_line == 0 || end_line < start_line {
+fn resolve_single_step(
+    steps: &[StepInput],
+    index: &BTreeMap<&str, usize>,
+    position: usize,
+    has_children: bool,
+    depth: u32,
+) -> Result<ResolvedStep> {
+    let step = &steps[position];
+    let Some(raw_path) = step.path.as_deref() else {
+        if step.start_line.is_some() || step.end_line.is_some() {
             return Err(CodeWalkError::InvalidRequest(format!(
-                "step {} has an invalid line range",
+                "step {} specifies line numbers without a path",
                 step.id
             )));
         }
-        resolved.push(ResolvedStep {
+        if !has_children {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "conceptual step {} without a path must have at least one child step",
+                step.id
+            )));
+        }
+        return Ok(ResolvedStep {
             input: step.clone(),
-            start_line,
-            end_line,
-            depth: depths[position],
+            path: None,
+            range: None,
+            depth,
         });
+    };
+    let normalized_path = raw_path.replace('\\', "/");
+    let (start_line, end_line) = match (step.start_line, step.end_line) {
+        (Some(start), Some(end)) => (start, end),
+        (None, None) if has_children => inherited_range(steps, index, position, &normalized_path)?,
+        _ => {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "step {} must give both startLine and endLine; only a step with children may \
+                 omit them",
+                step.id
+            )));
+        }
+    };
+    if start_line == 0 || end_line < start_line {
+        return Err(CodeWalkError::InvalidRequest(format!(
+            "step {} has an invalid line range",
+            step.id
+        )));
     }
-    Ok(resolved)
+    Ok(ResolvedStep {
+        input: step.clone(),
+        path: Some(normalized_path),
+        range: Some((start_line, end_line)),
+        depth,
+    })
 }
 
-/// Finds the block a range-less parent stands for: the first descendant in the same file
-/// that declares one, in the order the agent listed them.
+/// Finds the block a range-less anchored parent stands for: the first descendant in the
+/// same file that declares one, in the order the agent listed them.
 fn inherited_range(
     steps: &[StepInput],
     index: &BTreeMap<&str, usize>,
     parent: usize,
+    normalized_path: &str,
 ) -> Result<(u32, u32)> {
-    let path = steps[parent].path.replace('\\', "/");
     for candidate in steps {
-        if candidate.path.replace('\\', "/") != path {
+        if candidate
+            .path
+            .as_deref()
+            .map(|value| value.replace('\\', "/"))
+            .as_deref()
+            != Some(normalized_path)
+        {
             continue;
         }
         let (Some(start), Some(end)) = (candidate.start_line, candidate.end_line) else {
@@ -653,9 +978,9 @@ fn inherited_range(
         }
     }
     Err(CodeWalkError::InvalidRequest(format!(
-        "step {} omits its range but has no descendant in {} to inherit one from; give it an \
-         explicit range",
-        steps[parent].id, steps[parent].path
+        "step {} omits its range but has no descendant in {normalized_path} to inherit one from; \
+         give it an explicit range or omit path to make it a conceptual chapter",
+        steps[parent].id
     )))
 }
 
@@ -736,28 +1061,32 @@ fn ranges_overlap(left_start: u32, left_end: u32, right_start: u32, right_end: u
     left_start <= right_end && right_start <= left_end
 }
 
-fn make_anchor(content: &str, step: &ResolvedStep) -> Result<CodeAnchor> {
+fn make_anchor(
+    content: &str,
+    input: &StepInput,
+    normalized_path: &str,
+    start_line: u32,
+    end_line: u32,
+) -> Result<CodeAnchor> {
     let lines: Vec<&str> = content.lines().collect();
-    if step.end_line as usize > lines.len().max(1) {
+    if end_line as usize > lines.len().max(1) {
         return Err(CodeWalkError::InvalidRequest(format!(
-            "step {} ends at line {}, but {} has {} lines",
-            step.input.id,
-            step.end_line,
-            step.input.path,
+            "step {} ends at line {end_line}, but {normalized_path} has {} lines",
+            input.id,
             lines.len()
         )));
     }
     let selected = if lines.is_empty() {
         String::new()
     } else {
-        lines[(step.start_line - 1) as usize..step.end_line as usize].join("\n")
+        lines[(start_line - 1) as usize..end_line as usize].join("\n")
     };
     Ok(CodeAnchor {
-        start_line: step.start_line,
-        end_line: step.end_line,
-        line_count: step.end_line - step.start_line + 1,
+        start_line,
+        end_line,
+        line_count: end_line - start_line + 1,
         normalized_hash: hash_text(&selected),
-        symbol: step.input.symbol.clone(),
+        symbol: input.symbol.clone(),
     })
 }
 
@@ -835,11 +1164,6 @@ fn traverse(
 }
 
 /// How early a file's steps should be read, lowest first.
-///
-/// A reader opens a walkthrough to find out what the change does, and that lives in the
-/// code. Sorting purely by path buries it whenever a manifest or a README sorts earlier,
-/// so each level leads with source, then the configuration that wires it up, then the
-/// documentation that describes it.
 fn reading_rank(path: &str) -> u8 {
     let lower = path.to_ascii_lowercase();
     let name = lower.rsplit('/').next().unwrap_or(&lower);
@@ -863,17 +1187,31 @@ fn reading_rank(path: &str) -> u8 {
 }
 
 fn file_order(steps: &[WalkthroughStep]) -> Vec<String> {
+    let published_index: BTreeMap<&str, u32> = steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| (step.id.as_str(), u32::try_from(index).unwrap_or(u32::MAX)))
+        .collect();
     let children = children_of(steps);
     traverse(&children, &mut |siblings| {
         let mut positions: Vec<(u8, &str, u32, &str)> = siblings
             .iter()
-            .map(|step| {
-                (
-                    reading_rank(&step.path),
-                    step.path.as_str(),
-                    step.anchor.start_line,
+            .map(|step| match (step.path.as_deref(), step.anchor.as_ref()) {
+                (Some(path), Some(anchor)) => (
+                    reading_rank(path),
+                    path,
+                    anchor.start_line,
                     step.id.as_str(),
-                )
+                ),
+                _ => (
+                    0,
+                    "",
+                    published_index
+                        .get(step.id.as_str())
+                        .copied()
+                        .unwrap_or(u32::MAX),
+                    step.id.as_str(),
+                ),
             })
             .collect();
         positions.sort_unstable();
@@ -975,47 +1313,49 @@ mod tests {
     use super::{
         MAX_PREVIOUS_TEXT_CHARACTERS, describe_hunks, file_order, flow_order, infer_change_kind,
         make_anchor, previous_text, reading_rank, resolve_hierarchy, resolve_workspace_root,
-        uncovered_hunks,
+        uncovered_hunks, validate_overview,
     };
     use crate::model::{
-        ChangeHunk, ChangeKind, CodeAnchor, HunkDetail, ResolvedStep, StepInput, WalkthroughStep,
+        ChangeHunk, ChangeKind, CodeAnchor, DiagramEdge, DiagramNode, HunkDetail, OverviewDiagram,
+        ResolvedStep, StepInput, StepRole, WalkthroughOverview, WalkthroughStep,
     };
+    use std::collections::BTreeSet;
 
     fn step(id: &str, flow_after: &[&str]) -> WalkthroughStep {
         WalkthroughStep {
             id: id.to_owned(),
             parent_id: None,
             depth: 0,
-            path: format!("{id}.rs"),
+            role: None,
+            path: Some(format!("{id}.rs")),
             title: id.to_owned(),
             explanation: id.to_owned(),
             change_kind: ChangeKind::Modify,
-            anchor: CodeAnchor {
+            anchor: Some(CodeAnchor {
                 start_line: 1,
                 end_line: 1,
                 line_count: 1,
                 normalized_hash: "0".repeat(64),
                 symbol: None,
-            },
+            }),
             flow_after: flow_after.iter().map(|value| (*value).to_owned()).collect(),
             target_available: true,
             previous_text: None,
         }
     }
 
-    /// A published step placed in the tree, for the ordering tests.
     fn nested(id: &str, parent: Option<&str>, path: &str, start_line: u32) -> WalkthroughStep {
         WalkthroughStep {
             parent_id: parent.map(str::to_owned),
             depth: u32::from(parent.is_some()),
-            path: path.to_owned(),
-            anchor: CodeAnchor {
+            path: Some(path.to_owned()),
+            anchor: Some(CodeAnchor {
                 start_line,
                 end_line: start_line,
                 line_count: 1,
                 normalized_hash: "0".repeat(64),
                 symbol: None,
-            },
+            }),
             ..step(id, &[])
         }
     }
@@ -1023,28 +1363,27 @@ mod tests {
     fn input(id: &str, path: &str, start_line: u32, end_line: u32) -> StepInput {
         StepInput {
             id: id.to_owned(),
-            path: path.to_owned(),
+            path: Some(path.to_owned()),
             start_line: Some(start_line),
             end_line: Some(end_line),
             title: id.to_owned(),
             explanation: id.to_owned(),
+            role: None,
             flow_after: Vec::new(),
             symbol: None,
             parent_id: None,
         }
     }
 
-    /// A step whose range is already settled, as `resolve_hierarchy` would leave it.
     fn resolved(id: &str, path: &str, start_line: u32, end_line: u32) -> ResolvedStep {
         ResolvedStep {
             input: input(id, path, start_line, end_line),
-            start_line,
-            end_line,
+            path: Some(path.replace('\\', "/")),
+            range: Some((start_line, end_line)),
             depth: 0,
         }
     }
 
-    /// A step that details another, with no range of its own unless one is given.
     fn child(id: &str, parent: &str, path: &str, range: Option<(u32, u32)>) -> StepInput {
         StepInput {
             parent_id: Some(parent.to_owned()),
@@ -1054,12 +1393,26 @@ mod tests {
         }
     }
 
-    /// A step with children and no range of its own.
     fn heading(id: &str, path: &str) -> StepInput {
         StepInput {
             start_line: None,
             end_line: None,
             ..input(id, path, 1, 1)
+        }
+    }
+
+    fn chapter(id: &str) -> StepInput {
+        StepInput {
+            id: id.to_owned(),
+            path: None,
+            start_line: None,
+            end_line: None,
+            title: id.to_owned(),
+            explanation: id.to_owned(),
+            role: Some(StepRole::Chapter),
+            flow_after: Vec::new(),
+            symbol: None,
+            parent_id: None,
         }
     }
 
@@ -1087,6 +1440,36 @@ mod tests {
     }
 
     #[test]
+    fn resolves_conceptual_chapter_without_path_when_it_has_children() {
+        let steps = vec![
+            chapter("ch-auth"),
+            child("validate", "ch-auth", "src/auth.rs", Some((6, 9))),
+        ];
+        let resolved = resolve_hierarchy(&steps).unwrap();
+        assert!(resolved[0].path.is_none());
+        assert!(resolved[0].range.is_none());
+        assert_eq!(resolved[1].depth, 1);
+    }
+
+    #[test]
+    fn refuses_a_conceptual_step_without_children() {
+        let error = resolve_hierarchy(&[chapter("empty-chapter")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("at least one child"), "{error}");
+    }
+
+    #[test]
+    fn refuses_line_numbers_without_a_path() {
+        let mut bad = chapter("bad");
+        bad.start_line = Some(1);
+        bad.end_line = Some(2);
+        let steps = vec![bad, child("c", "bad", "src/lib.rs", Some((1, 2)))];
+        let error = resolve_hierarchy(&steps).unwrap_err().to_string();
+        assert!(error.contains("without a path"), "{error}");
+    }
+
+    #[test]
     fn a_parent_without_a_range_inherits_its_first_descendant_block() {
         let steps = vec![
             heading("publish", "src/service.rs"),
@@ -1094,7 +1477,7 @@ mod tests {
             child("write", "publish", "src/service.rs", Some((20, 24))),
         ];
         let resolved = resolve_hierarchy(&steps).unwrap();
-        assert_eq!((resolved[0].start_line, resolved[0].end_line), (6, 9));
+        assert_eq!(resolved[0].range, Some((6, 9)));
     }
 
     #[test]
@@ -1105,7 +1488,7 @@ mod tests {
             child("here", "publish", "src/service.rs", Some((30, 33))),
         ];
         let resolved = resolve_hierarchy(&steps).unwrap();
-        assert_eq!((resolved[0].start_line, resolved[0].end_line), (30, 33));
+        assert_eq!(resolved[0].range, Some((30, 33)));
     }
 
     #[test]
@@ -1146,8 +1529,6 @@ mod tests {
 
     #[test]
     fn refuses_a_predecessor_at_another_level() {
-        // Execution flow is a property of one level, so an edge that crosses levels
-        // would draw a line the reader cannot follow back to a sibling.
         let mut child_step = child("validate", "publish", "src/service.rs", Some((6, 9)));
         child_step.flow_after = vec!["other".to_owned()];
         let steps = vec![
@@ -1157,6 +1538,46 @@ mod tests {
         ];
         let error = resolve_hierarchy(&steps).unwrap_err().to_string();
         assert!(error.contains("same parent"), "{error}");
+    }
+
+    #[test]
+    fn validates_overview_diagram_references() {
+        let step_ids = BTreeSet::from(["s1"]);
+        let valid = WalkthroughOverview {
+            problem: "Problem".to_owned(),
+            design: "Design".to_owned(),
+            takeaways: vec!["Key takeaway".to_owned()],
+            diagram: Some(OverviewDiagram {
+                nodes: vec![
+                    DiagramNode {
+                        id: "a".to_owned(),
+                        label: "Entry".to_owned(),
+                        detail: None,
+                        step_id: Some("s1".to_owned()),
+                    },
+                    DiagramNode {
+                        id: "b".to_owned(),
+                        label: "Core".to_owned(),
+                        detail: None,
+                        step_id: None,
+                    },
+                ],
+                edges: vec![DiagramEdge {
+                    from: "a".to_owned(),
+                    to: "b".to_owned(),
+                    label: Some("calls".to_owned()),
+                }],
+            }),
+        };
+        assert!(validate_overview(&valid, &step_ids).is_ok());
+
+        let mut bad_step = valid.clone();
+        bad_step.diagram.as_mut().unwrap().nodes[0].step_id = Some("missing".to_owned());
+        assert!(validate_overview(&bad_step, &step_ids).is_err());
+
+        let mut bad_edge = valid;
+        bad_edge.diagram.as_mut().unwrap().edges[0].to = "missing".to_owned();
+        assert!(validate_overview(&bad_edge, &step_ids).is_err());
     }
 
     #[test]
@@ -1171,12 +1592,32 @@ mod tests {
 
     #[test]
     fn ranks_by_kind_before_path() {
-        // `zzz.rs` sorts last alphabetically and must still come before `aaa.md`.
         let steps = vec![
             nested("docs", None, "aaa.md", 1),
             nested("code", None, "zzz.rs", 1),
         ];
         assert_eq!(file_order(&steps), vec!["code", "docs"]);
+    }
+
+    #[test]
+    fn preserves_published_order_for_conceptual_chapters() {
+        let steps = vec![
+            WalkthroughStep {
+                path: None,
+                anchor: None,
+                target_available: false,
+                change_kind: ChangeKind::Context,
+                ..step("z-first", &[])
+            },
+            WalkthroughStep {
+                path: None,
+                anchor: None,
+                target_available: false,
+                change_kind: ChangeKind::Context,
+                ..step("a-second", &[])
+            },
+        ];
+        assert_eq!(file_order(&steps), vec!["z-first", "a-second"]);
     }
 
     #[test]
@@ -1241,21 +1682,28 @@ mod tests {
 
     #[test]
     fn hashes_the_selected_code_range() {
-        let anchor = make_anchor("first\nsecond\n", &resolved("one", "file.rs", 2, 2)).unwrap();
+        let anchor = make_anchor(
+            "first\nsecond\n",
+            &input("one", "file.rs", 2, 2),
+            "file.rs",
+            2,
+            2,
+        )
+        .unwrap();
         assert_eq!(anchor.line_count, 1);
         assert_ne!(anchor.normalized_hash, "0".repeat(64));
     }
 
     #[test]
     fn rejects_a_step_that_ends_past_the_end_of_the_file() {
-        assert!(make_anchor("only\n", &resolved("one", "file.rs", 1, 9)).is_err());
+        assert!(make_anchor("only\n", &input("one", "file.rs", 1, 9), "file.rs", 1, 9).is_err());
     }
 
     #[test]
     fn normalizes_carriage_returns_before_hashing() {
-        let request = resolved("one", "file.rs", 1, 2);
-        let unix = make_anchor("first\nsecond\n", &request).unwrap();
-        let windows = make_anchor("first\r\nsecond\r\n", &request).unwrap();
+        let step_input = input("one", "file.rs", 1, 2);
+        let unix = make_anchor("first\nsecond\n", &step_input, "file.rs", 1, 2).unwrap();
+        let windows = make_anchor("first\r\nsecond\r\n", &step_input, "file.rs", 1, 2).unwrap();
         assert_eq!(unix.normalized_hash, windows.normalized_hash);
     }
 

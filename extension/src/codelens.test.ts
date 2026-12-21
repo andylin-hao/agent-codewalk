@@ -79,13 +79,17 @@ describe("StepCodeLensProvider", () => {
     const lenses = provider.provideCodeLenses(document as never);
     expect(lenses.map((lens) => lens.command?.title)).toEqual([
       "● Step 1 · Expose readiness",
+      "Ask",
       "Compare with before",
       "○ Step 2 · Add a follow-up",
+      "Ask",
     ]);
     expect(lenses[0]?.range.start.line).toBe(3);
     expect(lenses[0]?.command?.command).toBe("agentCodeWalk.goToStep");
     expect(lenses[0]?.command?.arguments).toEqual(["ready"]);
-    expect(lenses[1]?.command?.command).toBe("agentCodeWalk.showStepDiff");
+    expect(lenses[1]?.command?.command).toBe("agentCodeWalk.askStep");
+    expect(lenses[1]?.command?.arguments).toEqual(["ready"]);
+    expect(lenses[2]?.command?.command).toBe("agentCodeWalk.showStepDiff");
     provider.dispose();
   });
 

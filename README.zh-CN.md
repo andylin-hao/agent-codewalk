@@ -100,9 +100,18 @@ VSIX 适合离线安装或固定版本，但不会走扩展市场的常规自动
 
 无需专门为 CodeWalk 编写提示词，像往常一样把任务交给 Agent 即可。
 
+### 按需一键讲解当前 Git 分支
+
+点击侧边栏或源代码管理栏中的 **讲解当前分支**（或运行 **Agent CodeWalk: 讲解分支 Diff（选择基线）...** 自选对比基线与视角）。扩展会以只读模式调用你本机已安装的 Claude Code、Codex 或 OpenCode CLI，基于 `merge-base(baseRef, HEAD)` 生成**纯核心脉络**分支讲解：
+
+- 打开后先进入 **总体设计** 导读页：清晰呈现要解决的问题、总体设计思路、关键 Review 关注点以及可点击跳转的本地架构脉络图。
+- 用顶层概念章节串联设计主线，每个代码块附带面包屑定位、角色标签、卡片内行内 Diff 预览以及完整的修改前对比。
+- 自动跳过样板与次要改动，并将未展开的变更文件归入折叠清单，随时可点击查看。
+- 在总体设计页、每个步骤卡片、CodeLens（**追问**）或编辑器右键选区（**在 Agent CodeWalk 中追问选中代码**）都可直接发起只读追问，回答中的 `path:line` 支持点击跳转并自动保存在本地。
+
 ### 看懂刚完成的改动
 
-例如：
+默认 `agentCodeWalk.trigger` 为 `manual`（按需），日常对话不会注入提示词、不浪费 token。当你主动要求讲解，或在设置中将 `agentCodeWalk.trigger` 切换为 `auto` 时，Agent 才会在修改前记录任务基线并在验证完成后发布完整改动走读。
 
 ```text
 给文件上传增加失败重试，并补齐超时场景的测试。
@@ -186,20 +195,20 @@ Agent CodeWalk 采用本地优先（local-first）设计：
 
 `agentCodeWalk.trigger` 提供两种工作方式：
 
-- **`auto`**（默认）——Agent 在首次修改前记录 baseline，验证完成后发布讲解，每次代码改动都会有讲解。
-- **`manual`**——只有你主动要求时才发布。事先没有要求就不会记录 baseline；事后才要求时，讲解会标记为 baseline 不完整，因为此时只能从仓库当前状态推断改动范围。
-
-请求解释现有代码在两种模式下行为一致，因为那本身就是一次请求。
+- **`manual`**（默认）——按需触发。日常 Agent 对话不注入讲解提示词、不消耗额外 token；需要看代码时从侧边栏点击 **讲解当前分支**，或在聊天中主动要求生成讲解。
+- **`auto`**——Agent 在首次修改前记录 baseline，验证完成后自动发布讲解。
 
 该设置会写入配套程序的数据目录——这是编辑器与由 Agent 启动的配套程序之间唯一的共享位置。提示与 stop hook 会立即生效；发送给 Agent 的说明每个会话只发送一次，因此正在运行的会话需要重启才会改变行为。
 
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |
-| `agentCodeWalk.trigger` | `auto` | 每次代码改动后自动生成讲解，还是仅在你主动要求时生成 |
-| `agentCodeWalk.initialDepth` | `2` | 第一次打开时，流程图默认展开的层数 |
+| `agentCodeWalk.trigger` | `manual` | 默认按需触发且空闲零 hook 开销（`manual`），或每次改动后自动发布（`auto`） |
+| `agentCodeWalk.preferredAgent` | `auto` | 一键分支讲解与追问优先使用的本机 Agent CLI（`auto`、`claude-code`、`codex`、`opencode`） |
+| `agentCodeWalk.branchWalkthroughStyle` | `core` | 分支讲解默认视角：`core`（核心脉络）、`review`（深度 Review）或 `onboarding`（新人导读） |
+| `agentCodeWalk.initialDepth` | `1` | 第一次打开时，流程图默认展开的层数 |
 | `agentCodeWalk.notifyOnPublish` | `true` | 收到新的代码走读时是否显示通知 |
 | `agentCodeWalk.refreshInterval` | `4000` | 文件监听不可用时的轮询间隔，单位为毫秒 |
-| `agentCodeWalk.storagePath` | 当前平台的数据目录 | 自定义会话和配套程序的保存位置 |
+| `agentCodeWalk.storagePath` | 当前平台的数据目录 | 自定义会话、本地追问记录与配套程序的保存位置 |
 | `agentCodeWalk.companionPath` | 扩展内置二进制 | 开发或排查问题时，改用自行构建的配套程序 |
 
 环境变量 `AGENT_CODEWALK_HOME` 可以覆盖数据目录，`AGENT_CODEWALK_WORKSPACE` 可以覆盖配套程序使用的工作区根目录。

@@ -10,12 +10,47 @@ import { WalkthroughViewProvider, html, nonceValue, parseMessage } from "./webvi
 import { mockState, resetVscodeMock } from "./test/vscode-mock.js";
 
 describe("parseMessage", () => {
-  it.each([["next"], ["previous"], ["refresh"], ["setup"], ["delete"], ["showDiff"]])(
-    "accepts the %s command",
-    (type) => {
-      expect(parseMessage({ type })).toEqual({ type });
-    },
-  );
+  it.each([
+    ["next"],
+    ["previous"],
+    ["refresh"],
+    ["setup"],
+    ["delete"],
+    ["showDiff"],
+    ["explainBranch"],
+    ["explainBranchWithBase"],
+    ["cancelGeneration"],
+    ["showOverview"],
+    ["startReading"],
+    ["returnToStep"],
+    ["copySummary"],
+    ["cancelAsk"],
+  ])("accepts the %s command", (type) => {
+    expect(parseMessage({ type })).toEqual({ type });
+  });
+
+  it("accepts openFile, ask, togglePin, and toggleFlag messages", () => {
+    expect(parseMessage({ type: "openFile", path: "src/a.ts", startLine: 10, endLine: 14 })).toEqual({
+      type: "openFile",
+      path: "src/a.ts",
+      startLine: 10,
+      endLine: 14,
+    });
+    expect(parseMessage({ type: "ask", targetId: "s1", question: "Why?" })).toEqual({
+      type: "ask",
+      targetId: "s1",
+      question: "Why?",
+    });
+    expect(parseMessage({ type: "togglePin", targetId: "s1", messageId: "m1" })).toEqual({
+      type: "togglePin",
+      targetId: "s1",
+      messageId: "m1",
+    });
+    expect(parseMessage({ type: "toggleFlag", targetId: "s1" })).toEqual({
+      type: "toggleFlag",
+      targetId: "s1",
+    });
+  });
 
   it("accepts a session selection", () => {
     expect(parseMessage({ type: "select", sessionId: "abc" })).toEqual({
@@ -139,10 +174,27 @@ function createPlayerStub(): {
     next: () => record("next"),
     previous: () => record("previous"),
     refresh: () => record("refresh"),
+    refreshBranchInfo: () => record("refreshBranchInfo"),
     select: (id: string) => record(`select:${id}`),
     selectStep: (id: string) => record(`selectStep:${id}`),
+    toggleStep: (id: string) => record(`toggleStep:${id}`),
+    activateStep: (id: string) => record(`activateStep:${id}`),
     setMode: (mode: string) => record(`setMode:${mode}`),
     showDiff: () => record("showDiff"),
+    showOverview: () => record("showOverview"),
+    startReading: () => record("startReading"),
+    returnToCurrentStep: () => record("returnToStep"),
+    explainCurrentBranch: () => record("explainBranch"),
+    cancelGeneration: () => {
+      calls.push("cancelGeneration");
+    },
+    openFileAt: (filePath: string, start: number) => record(`openFile:${filePath}:${String(start)}`),
+    askQuestion: (targetId: string, question: string) => record(`ask:${targetId}:${question}`),
+    cancelAsk: () => {
+      calls.push("cancelAsk");
+    },
+    togglePin: (targetId: string, messageId: string) => record(`pin:${targetId}:${messageId}`),
+    toggleFlagQuestion: (targetId: string) => record(`flag:${targetId}`),
   } as unknown as WalkthroughPlayer;
   function record(value: string): Promise<void> {
     calls.push(value);
@@ -196,20 +248,32 @@ describe("WalkthroughViewProvider", () => {
 
     provider.resolveWebviewView(fake.view);
 
-    expect(fake.html).toContain("Agent CodeWalk turns an agent's change or explanation");
+    expect(fake.html).toContain("Explain current branch");
     expect(fake.options).toMatchObject({ enableScripts: true });
     expect(fake.posted).toHaveLength(1);
     provider.dispose();
   });
 
   it.each([
-    [{ type: "next" }, "next"],
-    [{ type: "previous" }, "previous"],
-    [{ type: "refresh" }, "refresh"],
-    [{ type: "showDiff" }, "showDiff"],
-    [{ type: "select", sessionId: "s1" }, "select:s1"],
-    [{ type: "selectStep", stepId: "step" }, "selectStep:step"],
-    [{ type: "setMode", mode: "graph" }, "setMode:graph"],
+    [{ type: "next" }, ["next"]],
+    [{ type: "previous" }, ["previous"]],
+    [{ type: "refresh" }, ["refresh", "refreshBranchInfo"]],
+    [{ type: "showDiff" }, ["showDiff"]],
+    [{ type: "showOverview" }, ["showOverview"]],
+    [{ type: "startReading" }, ["startReading"]],
+    [{ type: "returnToStep" }, ["returnToStep"]],
+    [{ type: "explainBranch" }, ["explainBranch"]],
+    [{ type: "cancelGeneration" }, ["cancelGeneration"]],
+    [{ type: "cancelAsk" }, ["cancelAsk"]],
+    [{ type: "select", sessionId: "s1" }, ["select:s1"]],
+    [{ type: "selectStep", stepId: "step" }, ["selectStep:step"]],
+    [{ type: "toggleStep", stepId: "step" }, ["toggleStep:step"]],
+    [{ type: "activateStep", stepId: "step" }, ["activateStep:step"]],
+    [{ type: "setMode", mode: "graph" }, ["setMode:graph"]],
+    [{ type: "openFile", path: "src/a.ts", startLine: 5 }, ["openFile:src/a.ts:5"]],
+    [{ type: "ask", targetId: "s1", question: "Why?" }, ["ask:s1:Why?"]],
+    [{ type: "togglePin", targetId: "s1", messageId: "m1" }, ["pin:s1:m1"]],
+    [{ type: "toggleFlag", targetId: "s1" }, ["flag:s1"]],
   ])("routes %j to the player", async (message, expected) => {
     const { player, calls } = createPlayerStub();
     const provider = new WalkthroughViewProvider(vscode.Uri.file("/extension"), player);
@@ -218,7 +282,7 @@ describe("WalkthroughViewProvider", () => {
 
     fake.received[0]?.(message);
     await vi.waitFor(() => {
-      expect(calls).toEqual([expected]);
+      expect(calls).toEqual(expected);
     });
     provider.dispose();
   });
@@ -226,6 +290,8 @@ describe("WalkthroughViewProvider", () => {
   it.each([
     [{ type: "setup" }, "agentCodeWalk.setup"],
     [{ type: "delete" }, "agentCodeWalk.delete"],
+    [{ type: "explainBranchWithBase" }, "agentCodeWalk.explainBranchWithBase"],
+    [{ type: "copySummary" }, "agentCodeWalk.copyReviewSummary"],
   ])("forwards %j to its command", async (message, expected) => {
     const { player } = createPlayerStub();
     const provider = new WalkthroughViewProvider(vscode.Uri.file("/extension"), player);
@@ -262,9 +328,21 @@ describe("html", () => {
   it("renders every region the state update addresses", () => {
     const page = html();
     for (const id of [
+      "branch-bar",
+      "explain-branch",
+      "choose-base",
+      "generation-box",
       "empty",
       "content",
       "title",
+      "overview-panel",
+      "step-panel",
+      "diagram-canvas",
+      "overview-qa",
+      "step-qa",
+      "breadcrumbs",
+      "role-badge",
+      "inline-diff-box",
       "summary",
       "bar",
       "progress-label",
@@ -288,8 +366,9 @@ describe("html", () => {
 
   it("gives a first-time reader something to do", () => {
     const page = html();
+    expect(page).toContain("Explain current branch");
     expect(page).toContain("Set up agent integrations");
-    expect(page).toContain("Alt+] reads on, opening a step to show its detail.");
+    expect(page).toContain("Alt+] reads on, expanding chapters as you go.");
   });
 
   it("renders in the editor's language", () => {
@@ -388,7 +467,7 @@ describe("html", () => {
 
   it("labels a step badge from the message table rather than the raw kind", () => {
     const page = html();
-    expect(page).toContain("MESSAGES.kinds[state.step.changeKind]");
+    expect(page).toContain("MESSAGES.kinds[step.changeKind]");
     expect(page).toContain('"context":"context"');
   });
 

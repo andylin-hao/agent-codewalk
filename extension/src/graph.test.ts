@@ -13,10 +13,13 @@ function step(id: string, flowAfter: readonly string[] = []): StepSummary {
     title: id,
     path: `src/${id}.ts`,
     startLine: 1,
+    conceptual: false,
     changeKind: "modify",
     hasDiff: false,
     flowAfter,
     active: false,
+    messageCount: 0,
+    reviewState: "unread",
   };
 }
 
@@ -92,6 +95,7 @@ describe("buildGraph", () => {
       position: 1,
       title: "Reject an expired token",
       path: "src/a.ts",
+      conceptual: false,
       changeKind: "modify",
       active: true,
       depth: 0,
@@ -100,6 +104,8 @@ describe("buildGraph", () => {
       childCount: 0,
       lane: 0,
       row: 0,
+      messageCount: 0,
+      reviewState: "unread",
     });
   });
 

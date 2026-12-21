@@ -2,7 +2,7 @@
   "name": "agent-codewalk",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "agent-codewalk",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -178,6 +178,48 @@
         "command": "agentCodeWalk.toggleStep",
         "title": "%command.toggleStep.title%",
         "category": "%command.category%"
+      },
+      {
+        "command": "agentCodeWalk.explainBranch",
+        "title": "%command.explainBranch.title%",
+        "category": "%command.category%",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "agentCodeWalk.explainBranchWithBase",
+        "title": "%command.explainBranchWithBase.title%",
+        "category": "%command.category%",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "agentCodeWalk.cancelGeneration",
+        "title": "%command.cancelGeneration.title%",
+        "category": "%command.category%",
+        "icon": "$(stop-circle)"
+      },
+      {
+        "command": "agentCodeWalk.showOverview",
+        "title": "%command.showOverview.title%",
+        "category": "%command.category%",
+        "icon": "$(book)"
+      },
+      {
+        "command": "agentCodeWalk.askStep",
+        "title": "%command.askStep.title%",
+        "category": "%command.category%",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "agentCodeWalk.askSelection",
+        "title": "%command.askSelection.title%",
+        "category": "%command.category%",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "agentCodeWalk.copyReviewSummary",
+        "title": "%command.copyReviewSummary.title%",
+        "category": "%command.category%",
+        "icon": "$(copy)"
       }
     ],
     "keybindings": [
@@ -248,42 +290,72 @@
         {
           "command": "agentCodeWalk.collapseAll",
           "when": "agentCodeWalk.hasSession"
+        },
+        {
+          "command": "agentCodeWalk.showOverview",
+          "when": "agentCodeWalk.hasSession"
+        },
+        {
+          "command": "agentCodeWalk.askStep",
+          "when": "false"
+        },
+        {
+          "command": "agentCodeWalk.copyReviewSummary",
+          "when": "agentCodeWalk.hasSession"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "agentCodeWalk.explainBranch",
+          "group": "navigation@100"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "agentCodeWalk.askSelection",
+          "when": "editorHasSelection && agentCodeWalk.hasSession",
+          "group": "navigation@100"
         }
       ],
       "view/title": [
         {
+          "command": "agentCodeWalk.explainBranch",
+          "when": "view == agentCodeWalk.walkthrough || view == agentCodeWalk.walkthroughPrimary",
+          "group": "navigation@0"
+        },
+        {
           "command": "agentCodeWalk.previous",
-          "when": "view == agentCodeWalk.walkthrough && agentCodeWalk.hasSession",
+          "when": "(view == agentCodeWalk.walkthrough || view == agentCodeWalk.walkthroughPrimary) && agentCodeWalk.hasSession",
           "group": "navigation@1"
         },
         {
           "command": "agentCodeWalk.next",
-          "when": "view == agentCodeWalk.walkthrough && agentCodeWalk.hasSession",
+          "when": "(view == agentCodeWalk.walkthrough || view == agentCodeWalk.walkthroughPrimary) && agentCodeWalk.hasSession",
           "group": "navigation@2"
         },
         {
           "command": "agentCodeWalk.jumpToStep",
-          "when": "view == agentCodeWalk.walkthrough && agentCodeWalk.hasSession",
+          "when": "(view == agentCodeWalk.walkthrough || view == agentCodeWalk.walkthroughPrimary) && agentCodeWalk.hasSession",
           "group": "navigation@3"
         },
         {
           "command": "agentCodeWalk.setup",
-          "when": "view == agentCodeWalk.walkthrough",
+          "when": "view == agentCodeWalk.walkthrough || view == agentCodeWalk.walkthroughPrimary",
           "group": "1_setup"
         },
         {
           "command": "agentCodeWalk.diagnose",
-          "when": "view == agentCodeWalk.walkthrough",
+          "when": "view == agentCodeWalk.walkthrough || view == agentCodeWalk.walkthroughPrimary",
           "group": "1_setup"
         },
         {
           "command": "agentCodeWalk.uninstall",
-          "when": "view == agentCodeWalk.walkthrough",
+          "when": "view == agentCodeWalk.walkthrough || view == agentCodeWalk.walkthroughPrimary",
           "group": "1_setup"
         },
         {
           "command": "agentCodeWalk.collapseAll",
-          "when": "view == agentCodeWalk.walkthrough && agentCodeWalk.hasSession",
+          "when": "(view == agentCodeWalk.walkthrough || view == agentCodeWalk.walkthroughPrimary) && agentCodeWalk.hasSession",
           "group": "navigation@4"
         }
       ]
@@ -315,7 +387,7 @@
         },
         "agentCodeWalk.initialDepth": {
           "type": "number",
-          "default": 2,
+          "default": 1,
           "minimum": 1,
           "maximum": 8,
           "description": "%configuration.initialDepth.description%"
@@ -323,15 +395,47 @@
         "agentCodeWalk.trigger": {
           "type": "string",
           "enum": [
+            "manual",
+            "auto"
+          ],
+          "default": "manual",
+          "enumDescriptions": [
+            "%configuration.trigger.manual%",
+            "%configuration.trigger.auto%"
+          ],
+          "description": "%configuration.trigger.description%"
+        },
+        "agentCodeWalk.preferredAgent": {
+          "type": "string",
+          "enum": [
             "auto",
-            "manual"
+            "claude-code",
+            "codex",
+            "opencode"
           ],
           "default": "auto",
           "enumDescriptions": [
-            "%configuration.trigger.auto%",
-            "%configuration.trigger.manual%"
+            "%configuration.preferredAgent.auto%",
+            "%configuration.preferredAgent.claudeCode%",
+            "%configuration.preferredAgent.codex%",
+            "%configuration.preferredAgent.opencode%"
           ],
-          "description": "%configuration.trigger.description%"
+          "description": "%configuration.preferredAgent.description%"
+        },
+        "agentCodeWalk.branchWalkthroughStyle": {
+          "type": "string",
+          "enum": [
+            "core",
+            "review",
+            "onboarding"
+          ],
+          "default": "core",
+          "enumDescriptions": [
+            "%configuration.branchWalkthroughStyle.core%",
+            "%configuration.branchWalkthroughStyle.review%",
+            "%configuration.branchWalkthroughStyle.onboarding%"
+          ],
+          "description": "%configuration.branchWalkthroughStyle.description%"
         }
       }
     }

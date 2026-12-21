@@ -1,4 +1,4 @@
-import type { ChangeKind } from "./types.js";
+import type { ChangeKind, StepRole } from "./types.js";
 
 // User-visible strings for the walkthrough view.
 //
@@ -10,6 +10,10 @@ export interface Messages {
   readonly emptyLead: string;
   readonly emptySteps: readonly string[];
   readonly setupPrimary: string;
+  readonly explainBranch: string;
+  readonly chooseBase: string;
+  readonly generatingTitle: string;
+  readonly cancel: string;
   readonly reload: string;
   readonly progressLabel: string;
   readonly previous: string;
@@ -19,11 +23,27 @@ export interface Messages {
   readonly graphLead: string;
   readonly keyboardHint: string;
   readonly overview: string;
+  readonly overviewTab: string;
+  readonly stepsTab: string;
+  readonly backToOverview: string;
+  readonly startReading: string;
+  readonly enterChapter: string;
+  readonly problemHeading: string;
+  readonly designHeading: string;
+  readonly diagramHeading: string;
+  readonly diagramHint: string;
+  readonly takeawaysHeading: string;
+  readonly chaptersHeading: string;
+  readonly commitsHeading: string;
   readonly compare: string;
+  readonly inlineDiffToggle: string;
+  readonly returnToStep: string;
   readonly allSteps: string;
+  readonly chaptersGroup: string;
   readonly sessionLabel: string;
   readonly integrations: string;
   readonly delete: string;
+  readonly copySummary: string;
   readonly stepCounter: string;
   readonly stepUnit: string;
   readonly runsAfter: string;
@@ -32,42 +52,83 @@ export interface Messages {
   readonly degradedNotice: string;
   readonly staleCompanionNotice: string;
   readonly uncoveredNotice: string;
+  readonly remainingFilesTitle: string;
+  readonly remainingFilesHint: string;
   readonly excludedNotice: string;
   readonly publishedNotice: string;
   readonly explanationPublishedNotice: string;
+  readonly branchPublishedNotice: string;
   readonly openWalkthrough: string;
   readonly noWalkthrough: string;
   readonly explanationLabel: string;
   readonly changeLabel: string;
+  readonly branchLabel: string;
+  readonly askHeading: string;
+  readonly askPlaceholder: string;
+  readonly askSend: string;
+  readonly askThinking: string;
+  readonly askLensTitle: string;
+  readonly askSuggestions: readonly string[];
+  readonly overviewAskSuggestions: readonly string[];
+  readonly pinNote: string;
+  readonly pinnedNote: string;
+  readonly flagQuestion: string;
+  readonly flaggedQuestion: string;
+  readonly userLabel: string;
+  readonly assistantLabel: string;
+  readonly noGitRepo: string;
+  readonly dirtyFiles: string;
   /** Badge text for a step, by what its highlight means. */
   readonly kinds: Readonly<Record<ChangeKind, string>>;
+  /** Narrative role badge labels. */
+  readonly roles: Readonly<Record<StepRole, string>>;
 }
 
 const english: Messages = {
-  emptyTitle: "No walkthrough yet",
+  emptyTitle: "Understand your branch clearly",
   emptyLead:
-    "Agent CodeWalk turns an agent's change or explanation into a guided tour, one highlighted block at a time.",
+    "Generate a top-down core-narrative walkthrough of the current Git branch on demand — zero token overhead during normal coding.",
   emptySteps: [
-    "Run <strong>Setup Agent Integrations</strong> once.",
-    "Restart your agent session so it loads the tools.",
-    "Ask Codex, Claude Code, or OpenCode to change or explain code.",
-    "Come back here when it reports that it is done.",
+    "Run <strong>Setup Agent Integrations</strong> once so your local agent loads Agent CodeWalk.",
+    "Click <strong>Explain Current Branch</strong> whenever you want a clear overview and block-by-block tour.",
+    "Ask follow-up questions directly on the overall design or any code block.",
   ],
   setupPrimary: "Set up agent integrations",
+  explainBranch: "Explain current branch",
+  chooseBase: "Choose base…",
+  generatingTitle: "Analyzing branch diff and writing walkthrough…",
+  cancel: "Cancel",
   reload: "Reload published walkthroughs",
   progressLabel: "Progress",
   previous: "Previous",
   next: "Next",
   orderByFile: "By file",
-  orderByGraph: "Graph",
-  graphLead: "Click a step with a triangle to read its detail, and click it again to fold it away. The lines on the left join a step to what depends on it.",
-  keyboardHint: "Alt+] reads on, opening a step to show its detail. Alt+\\ switches the view.",
-  overview: "Walkthrough overview",
+  orderByGraph: "Flow",
+  graphLead:
+    "Click a chapter or parent step to expand its blocks; click again to fold. Left rails show dependencies.",
+  keyboardHint: "Alt+] reads on, expanding chapters as you go. Alt+\\ switches the view.",
+  overview: "Overall design",
+  overviewTab: "Overview",
+  stepsTab: "Code walk",
+  backToOverview: "← Overview",
+  startReading: "Start block-by-block walk →",
+  enterChapter: "Open first code block →",
+  problemHeading: "Problem & goal",
+  designHeading: "Overall design",
+  diagramHeading: "Architecture & flow",
+  diagramHint: "Click a highlighted node to jump straight to that chapter or code block.",
+  takeawaysHeading: "Key takeaways & review focus",
+  chaptersHeading: "Core chapters",
+  commitsHeading: "Branch commits",
   compare: "Compare with before",
+  inlineDiffToggle: "Inline diff",
+  returnToStep: "Back to current step",
   allSteps: "All steps",
+  chaptersGroup: "Design chapters",
   sessionLabel: "Walkthrough",
   integrations: "Integrations",
   delete: "Delete",
+  copySummary: "Copy Q&A notes",
   stepCounter: "Step {0} of {1}",
   stepUnit: "steps",
   runsAfter: "Runs after: ",
@@ -78,13 +139,41 @@ const english: Messages = {
   staleCompanionNotice:
     "Published by companion {0}, but {1} is installed. Restart your agent session so it picks up the new companion; until then its walkthroughs will lack the newer features.",
   uncoveredNotice: "Changes with no explanation:",
+  remainingFilesTitle: "Other changed files outside core narrative ({0})",
+  remainingFilesHint:
+    "Omitted to keep the walkthrough focused on core logic. Click any file to inspect it.",
   excludedNotice: "Changed but not shown as code:",
   publishedNotice: "Agent CodeWalk: “{0}” is ready with {1} step(s).",
   explanationPublishedNotice: "Agent CodeWalk: an explanation of “{0}” is ready with {1} step(s).",
+  branchPublishedNotice: "Agent CodeWalk: branch walkthrough “{0}” is ready with {1} step(s).",
   openWalkthrough: "Open walkthrough",
   noWalkthrough: "There is no active Agent CodeWalk walkthrough.",
   explanationLabel: "Explanation",
   changeLabel: "Change",
+  branchLabel: "Branch",
+  askHeading: "Ask about this",
+  askPlaceholder: "Ask a follow-up question about this block or design…",
+  askSend: "Ask",
+  askThinking: "Asking local agent (read-only)…",
+  askLensTitle: "Ask",
+  askSuggestions: [
+    "Why was it designed this way?",
+    "What edge cases or risks exist here?",
+    "Who calls or depends on this?",
+  ],
+  overviewAskSuggestions: [
+    "What is the riskiest part of this branch?",
+    "What alternatives were avoided here?",
+    "How do the modules interact end to end?",
+  ],
+  pinNote: "Pin",
+  pinnedNote: "Pinned",
+  flagQuestion: "Flag question",
+  flaggedQuestion: "Flagged ?",
+  userLabel: "You",
+  assistantLabel: "Agent",
+  noGitRepo: "Open a Git repository to explain a branch",
+  dirtyFiles: "{0} uncommitted",
   kinds: {
     add: "added",
     modify: "modified",
@@ -92,53 +181,120 @@ const english: Messages = {
     rename: "renamed",
     context: "context",
   },
+  roles: {
+    chapter: "Chapter",
+    entry: "Entry",
+    core: "Core",
+    data: "Data",
+    wiring: "Wiring",
+    guard: "Guard",
+    test: "Test",
+    context: "Context",
+  },
 };
 
 const simplifiedChinese: Messages = {
-  emptyTitle: "暂无讲解",
-  emptyLead: "Agent CodeWalk 会把 Agent 完成的修改或讲解变成代码导览，每次高亮一个代码块。",
+  emptyTitle: "清晰读懂当前分支代码",
+  emptyLead:
+    "按需一键生成当前 Git 分支的「总体设计 + 核心代码脉络」讲解，日常写代码零额外 token 消耗。",
   emptySteps: [
-    "运行一次 <strong>Setup Agent Integrations</strong>。",
-    "重启 Agent 会话，让它加载这些工具。",
-    "让 Codex、Claude Code 或 OpenCode 修改或讲解代码。",
-    "它报告完成后回到这里。",
+    "运行一次 <strong>配置 Agent 集成</strong>，让本机 Agent 加载 Agent CodeWalk。",
+    "需要看代码时点击上方 <strong>讲解当前分支</strong>，先看总体设计再逐块看核心逻辑。",
+    "在总体设计或任意代码块下方随时输入问题对话追问。",
   ],
   setupPrimary: "配置 Agent 集成",
+  explainBranch: "讲解当前分支",
+  chooseBase: "切换基线…",
+  generatingTitle: "正在分析分支 Diff 并生成脉络讲解…",
+  cancel: "取消",
   reload: "重新加载已发布的讲解",
   progressLabel: "进度",
   previous: "上一步",
   next: "下一步",
   orderByFile: "按文件",
   orderByGraph: "流程图",
-  graphLead: "点击带三角的步骤即可阅读其下更细的步骤，再点一次收起；左侧的连线把一个步骤连到依赖它的步骤。",
-  keyboardHint: "Alt+] 继续往下读，遇到可展开的步骤会自动展开；Alt+\\ 可切换视图。",
-  overview: "整体说明",
+  graphLead: "点击带三角的章节或步骤可展开细项，再点一次收起；左侧连线表示逻辑依赖关系。",
+  keyboardHint: "Alt+] 继续往下读，遇到章节会自动展开；Alt+\\ 切换视图。",
+  overview: "总体设计",
+  overviewTab: "总体设计",
+  stepsTab: "逐块讲解",
+  backToOverview: "← 总体设计",
+  startReading: "开始逐块阅读 →",
+  enterChapter: "进入本章第 1 块代码 →",
+  problemHeading: "要解决的问题",
+  designHeading: "总体设计与思路",
+  diagramHeading: "核心架构与脉络图",
+  diagramHint: "点击图中带链接的节点，直接跳转到对应章节或代码块。",
+  takeawaysHeading: "关键要点与 Review 关注点",
+  chaptersHeading: "核心章节脉络",
+  commitsHeading: "分支提交记录",
   compare: "与修改前对比",
+  inlineDiffToggle: "行内 Diff",
+  returnToStep: "回到当前步骤",
   allSteps: "全部步骤",
-  sessionLabel: "讲解",
+  chaptersGroup: "设计章节",
+  sessionLabel: "讲解记录",
   integrations: "集成",
   delete: "删除",
+  copySummary: "复制追问与批注",
   stepCounter: "第 {0} 步，共 {1} 步",
   stepUnit: "步",
-  runsAfter: "执行于以下之后：",
+  runsAfter: "承接自：",
   staleNotice: "该代码块在发布后移动或改变，因此没有高亮任何位置。",
   relocatedNotice: "代码块已移动。Agent CodeWalk 找到唯一匹配并高亮了它。",
   degradedNotice: "发布时没有完整的 baseline，范围可能包含更早的修改。",
   staleCompanionNotice:
     "该讲解由 companion {0} 发布，但当前安装的是 {1}。请重启 Agent 会话以加载新的 companion；在此之前它发布的讲解不会包含新功能。",
   uncoveredNotice: "没有讲解的修改：",
+  remainingFilesTitle: "其余未展开的变更文件（{0}）",
+  remainingFilesHint: "纯核心脉络模式已跳过样板与次要改动，点击文件名可随时查看。",
   excludedNotice: "有修改但不作为代码展示：",
   publishedNotice: "Agent CodeWalk：“{0}”已就绪，共 {1} 步。",
   explanationPublishedNotice: "Agent CodeWalk：关于“{0}”的讲解已就绪，共 {1} 步。",
+  branchPublishedNotice: "Agent CodeWalk：分支讲解“{0}”已就绪，共 {1} 步。",
   openWalkthrough: "打开讲解",
   noWalkthrough: "当前没有正在播放的 Agent CodeWalk 讲解。",
   explanationLabel: "代码讲解",
   changeLabel: "代码修改",
+  branchLabel: "分支讲解",
+  askHeading: "就这里追问",
+  askPlaceholder: "对这一段代码或设计有疑问？直接提问…",
+  askSend: "追问",
+  askThinking: "正在调用本机 Agent 只读分析…",
+  askLensTitle: "追问",
+  askSuggestions: [
+    "为什么要这样设计而不是改旧逻辑？",
+    "这里有哪些边界情况或潜在风险？",
+    "上下游还有哪些地方调用或依赖这里？",
+  ],
+  overviewAskSuggestions: [
+    "这个分支最需要重点 Review 的风险点是什么？",
+    "这套设计有没有其他替代方案，为什么没选？",
+    "端到端的数据或调用链路是怎样的？",
+  ],
+  pinNote: "钉选",
+  pinnedNote: "已钉选",
+  flagQuestion: "标记疑问",
+  flaggedQuestion: "待确认 ?",
+  userLabel: "我",
+  assistantLabel: "Agent",
+  noGitRepo: "打开 Git 仓库即可讲解当前分支",
+  dirtyFiles: "{0} 处未提交",
   kinds: {
     add: "新增",
     modify: "修改",
     delete: "删除",
     rename: "重命名",
+    context: "上下文",
+  },
+  roles: {
+    chapter: "章节",
+    entry: "入口",
+    core: "核心",
+    data: "数据",
+    wiring: "连接",
+    guard: "防护",
+    test: "测试",
     context: "上下文",
   },
 };

@@ -28,5 +28,21 @@
   "configuration.initialDepth.description": "首次打开分层讲解时展开的层数。更深的步骤仍可点击展开。",
   "configuration.trigger.description": "Agent 何时生成讲解。修改后对新的 Agent 会话生效；正在运行的会话需要重启。",
   "configuration.trigger.auto": "自动：Agent 在首次修改前记录 baseline，并在验证完成后发布讲解。",
-  "configuration.trigger.manual": "按需：只有你主动要求时，Agent 才会发布讲解。请求解释现有代码不受影响，因为那本身就是一次请求。"
+  "configuration.trigger.manual": "按需（默认）：日常 Agent 对话不注入讲解提示词、不浪费 token；需要时从侧边栏一键触发或手动要求讲解。",
+  "command.explainBranch.title": "讲解当前分支",
+  "command.explainBranchWithBase.title": "讲解分支 Diff（选择基线）...",
+  "command.cancelGeneration.title": "取消生成讲解",
+  "command.showOverview.title": "查看总体设计概览",
+  "command.askStep.title": "追问该讲解步骤",
+  "command.askSelection.title": "在 Agent CodeWalk 中追问选中代码",
+  "command.copyReviewSummary.title": "复制讲解疑问与批注摘要",
+  "configuration.preferredAgent.description": "一键讲解当前分支与步骤追问时优先调用的本机 Agent CLI。",
+  "configuration.preferredAgent.auto": "自动检测本机已安装的第一个 Agent CLI（Claude Code、Codex 或 OpenCode）。",
+  "configuration.preferredAgent.claudeCode": "使用本机 Claude Code CLI（claude）。",
+  "configuration.preferredAgent.codex": "使用本机 Codex CLI（codex）。",
+  "configuration.preferredAgent.opencode": "使用本机 OpenCode CLI（opencode）。",
+  "configuration.branchWalkthroughStyle.description": "讲解当前分支 diff 时的默认叙述视角。",
+  "configuration.branchWalkthroughStyle.core": "核心脉络（默认）：先讲总体设计，再逐块讲关键改动。",
+  "configuration.branchWalkthroughStyle.review": "深度 Review：重点剖析边界条件、错误处理、并发与潜在风险。",
+  "configuration.branchWalkthroughStyle.onboarding": "新人导读：补充更多未修改的上下游调用上下文。"
 }

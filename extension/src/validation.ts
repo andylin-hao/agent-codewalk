@@ -1,14 +1,32 @@
 import type {
   AgentKind,
+  BranchCommit,
+  BranchScope,
   ChangeHunk,
   ChangeKind,
   CodeAnchor,
+  DiagramEdge,
+  DiagramNode,
   ExcludedChange,
+  OverviewDiagram,
+  StepRole,
   Walkthrough,
+  WalkthroughOverview,
   WalkthroughStep,
 } from "./types.js";
 
 export class WalkthroughValidationError extends Error {}
+
+const STEP_ROLES = [
+  "chapter",
+  "entry",
+  "core",
+  "data",
+  "wiring",
+  "guard",
+  "test",
+  "context",
+] as const;
 
 export function parseWalkthrough(value: unknown): Walkthrough {
   const object = record(value, "walkthrough");
@@ -22,6 +40,8 @@ export function parseWalkthrough(value: unknown): Walkthrough {
       "workspaceFingerprint",
       "title",
       "summary",
+      "overview",
+      "branchScope",
       "agent",
       "task",
       "createdAt",
@@ -51,6 +71,10 @@ export function parseWalkthrough(value: unknown): Walkthrough {
   validateOrder(fileOrder, stepIdentifiers, "fileOrder");
   validateOrder(flowOrder, stepIdentifiers, "flowOrder");
   validateFlow(steps, flowOrder, stepIdentifiers);
+  const overview =
+    object.overview === undefined ? undefined : parseOverview(object.overview, stepIdentifiers);
+  const branchScope =
+    object.branchScope === undefined ? undefined : parseBranchScope(object.branchScope);
   const agent = record(object.agent, "agent");
   const task = record(object.task, "task");
   exactKeys(agent, ["kind", "sessionId"], "agent");
@@ -60,11 +84,13 @@ export function parseWalkthrough(value: unknown): Walkthrough {
     ...(object.companionVersion === undefined
       ? {}
       : { companionVersion: boundedString(object.companionVersion, "companionVersion", 40) }),
-    kind: enumeration(object.kind, ["change", "explanation"] as const, "kind"),
+    kind: enumeration(object.kind, ["change", "explanation", "branch"] as const, "kind"),
     id: string(object.id, "id"),
     workspaceFingerprint: hash(object.workspaceFingerprint, "workspaceFingerprint"),
     title: boundedString(object.title, "title", 200),
     summary: boundedString(object.summary, "summary", 10_000),
+    ...(overview === undefined ? {} : { overview }),
+    ...(branchScope === undefined ? {} : { branchScope }),
     agent: {
       kind: enumeration(
         agent.kind,
@@ -90,8 +116,8 @@ export function parseWalkthrough(value: unknown): Walkthrough {
     excludedChanges: array(object.excludedChanges, "excludedChanges").map(parseExcluded),
     degradedBaseline: boolean(object.degradedBaseline, "degradedBaseline"),
   };
-  if (result.uncoveredHunks.length > 0 && !result.degradedBaseline) {
-    fail("uncoveredHunks is only allowed when degradedBaseline is true");
+  if (result.uncoveredHunks.length > 0 && !result.degradedBaseline && result.kind !== "branch") {
+    fail("uncoveredHunks is only allowed when degradedBaseline is true or kind is branch");
   }
   if (result.kind === "explanation") {
     validateExplanation(result);
@@ -99,11 +125,143 @@ export function parseWalkthrough(value: unknown): Walkthrough {
   return result;
 }
 
+function parseOverview(value: unknown, stepIdentifiers: Set<string>): WalkthroughOverview {
+  const object = record(value, "overview");
+  exactKeys(object, ["problem", "design", "takeaways", "diagram"], "overview");
+  const takeaways =
+    object.takeaways === undefined
+      ? undefined
+      : parseTakeaways(object.takeaways, "overview.takeaways");
+  const diagram =
+    object.diagram === undefined
+      ? undefined
+      : parseDiagram(object.diagram, stepIdentifiers, "overview.diagram");
+  return {
+    problem: boundedString(object.problem, "overview.problem", 4_000),
+    design: boundedString(object.design, "overview.design", 10_000),
+    ...(takeaways === undefined ? {} : { takeaways }),
+    ...(diagram === undefined ? {} : { diagram }),
+  };
+}
+
+function parseTakeaways(value: unknown, field: string): string[] {
+  const items = array(value, field);
+  if (items.length > 20) {
+    fail(`${field} must contain at most 20 items`);
+  }
+  return items.map((item, index) => boundedString(item, `${field}[${String(index)}]`, 500));
+}
+
+function parseDiagram(
+  value: unknown,
+  stepIdentifiers: Set<string>,
+  field: string,
+): OverviewDiagram {
+  const object = record(value, field);
+  exactKeys(object, ["nodes", "edges"], field);
+  const rawNodes = array(object.nodes, `${field}.nodes`);
+  if (rawNodes.length === 0 || rawNodes.length > 30) {
+    fail(`${field}.nodes must contain between 1 and 30 items`);
+  }
+  const rawEdges = array(object.edges, `${field}.edges`);
+  if (rawEdges.length > 60) {
+    fail(`${field}.edges must contain at most 60 items`);
+  }
+  const nodeIds = new Set<string>();
+  const nodes: DiagramNode[] = rawNodes.map((entry, index) => {
+    const nodeField = `${field}.nodes[${String(index)}]`;
+    const item = record(entry, nodeField);
+    exactKeys(item, ["id", "label", "detail", "stepId"], nodeField);
+    const id = boundedString(item.id, `${nodeField}.id`, 100);
+    if (nodeIds.has(id)) {
+      fail(`${nodeField}.id duplicates node ${id}`);
+    }
+    nodeIds.add(id);
+    const stepId =
+      item.stepId === undefined ? undefined : boundedString(item.stepId, `${nodeField}.stepId`, 100);
+    if (stepId !== undefined && !stepIdentifiers.has(stepId)) {
+      fail(`${nodeField}.stepId references unknown step: ${stepId}`);
+    }
+    return {
+      id,
+      label: boundedString(item.label, `${nodeField}.label`, 120),
+      ...(item.detail === undefined
+        ? {}
+        : { detail: boundedString(item.detail, `${nodeField}.detail`, 300) }),
+      ...(stepId === undefined ? {} : { stepId }),
+    };
+  });
+  const edges: DiagramEdge[] = rawEdges.map((entry, index) => {
+    const edgeField = `${field}.edges[${String(index)}]`;
+    const item = record(entry, edgeField);
+    exactKeys(item, ["from", "to", "label"], edgeField);
+    const from = boundedString(item.from, `${edgeField}.from`, 100);
+    const to = boundedString(item.to, `${edgeField}.to`, 100);
+    if (!nodeIds.has(from)) {
+      fail(`${edgeField}.from references unknown diagram node: ${from}`);
+    }
+    if (!nodeIds.has(to)) {
+      fail(`${edgeField}.to references unknown diagram node: ${to}`);
+    }
+    if (from === to) {
+      fail(`${edgeField} cannot connect diagram node ${from} to itself`);
+    }
+    return {
+      from,
+      to,
+      ...(item.label === undefined
+        ? {}
+        : { label: boundedString(item.label, `${edgeField}.label`, 100) }),
+    };
+  });
+  return { nodes, edges };
+}
+
+function parseBranchScope(value: unknown): BranchScope {
+  const object = record(value, "branchScope");
+  exactKeys(
+    object,
+    [
+      "branch",
+      "baseRef",
+      "mergeBase",
+      "headCommit",
+      "includeWorkingTree",
+      "commits",
+      "changedFileCount",
+      "additions",
+      "deletions",
+    ],
+    "branchScope",
+  );
+  const rawCommits = array(object.commits, "branchScope.commits");
+  if (rawCommits.length > 100) {
+    fail("branchScope.commits must contain at most 100 items");
+  }
+  const commits: BranchCommit[] = rawCommits.map((entry, index) => {
+    const commitField = `branchScope.commits[${String(index)}]`;
+    const item = record(entry, commitField);
+    exactKeys(item, ["sha", "subject"], commitField);
+    return {
+      sha: boundedString(item.sha, `${commitField}.sha`, 64),
+      subject: boundedString(item.subject, `${commitField}.subject`, 300),
+    };
+  });
+  return {
+    branch: boundedString(object.branch, "branchScope.branch", 200),
+    baseRef: boundedString(object.baseRef, "branchScope.baseRef", 200),
+    mergeBase: boundedString(object.mergeBase, "branchScope.mergeBase", 64),
+    headCommit: boundedString(object.headCommit, "branchScope.headCommit", 64),
+    includeWorkingTree: boolean(object.includeWorkingTree, "branchScope.includeWorkingTree"),
+    commits,
+    changedFileCount: nonNegativeInteger(object.changedFileCount, "branchScope.changedFileCount"),
+    additions: nonNegativeInteger(object.additions, "branchScope.additions"),
+    deletions: nonNegativeInteger(object.deletions, "branchScope.deletions"),
+  };
+}
+
 /**
  * Enforces what it means for a walkthrough to explain rather than record a change.
- *
- * An explanation is published without a baseline and without a diff, so a document that
- * claims to be one while carrying change data was not produced by this protocol.
  */
 function validateExplanation(walkthrough: Walkthrough): void {
   if (walkthrough.changedHunks.length > 0) {
@@ -122,7 +280,7 @@ function validateExplanation(walkthrough: Walkthrough): void {
     if (step.previousText !== undefined) {
       fail(`an explanation walkthrough step cannot record replaced text: ${step.id}`);
     }
-    if (!step.targetAvailable) {
+    if (step.anchor !== undefined && !step.targetAvailable) {
       fail(`an explanation walkthrough step must point at code that exists: ${step.id}`);
     }
   }
@@ -136,6 +294,7 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
       "id",
       "parentId",
       "depth",
+      "role",
       "path",
       "title",
       "explanation",
@@ -147,29 +306,54 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
     ],
     field,
   );
-  const path = relativePath(object.path, `${field}.path`);
+  const hasPath = object.path !== undefined;
+  const hasAnchor = object.anchor !== undefined;
+  if (hasPath && !hasAnchor) {
+    fail(`${field}.anchor is required when path is present`);
+  }
+  if (!hasPath && hasAnchor) {
+    fail(`${field}.path is required when anchor is present`);
+  }
+  const path = hasPath ? relativePath(object.path, `${field}.path`) : undefined;
+  const anchor = hasAnchor ? parseAnchor(object.anchor, `${field}.anchor`) : undefined;
+  const changeKind = enumeration(
+    object.changeKind,
+    ["add", "modify", "delete", "rename", "context"] as const,
+    `${field}.changeKind`,
+  ) satisfies ChangeKind;
+  const targetAvailable = boolean(object.targetAvailable, `${field}.targetAvailable`);
+  const previousText =
+    object.previousText === undefined
+      ? undefined
+      : boundedString(object.previousText, `${field}.previousText`, 4_100);
+  if (!hasPath) {
+    if (targetAvailable) {
+      fail(`${field} is a conceptual step and cannot set targetAvailable to true`);
+    }
+    if (changeKind !== "context") {
+      fail(`${field} is a conceptual step and must use changeKind "context"`);
+    }
+    if (previousText !== undefined) {
+      fail(`${field} is a conceptual step and cannot carry previousText`);
+    }
+  }
   return {
     id: boundedString(object.id, `${field}.id`, 100),
-    // Both are absent in a session published before nesting existed, which reads back as
-    // a flat walkthrough rather than failing to load.
     ...(object.parentId === undefined
       ? {}
       : { parentId: boundedString(object.parentId, `${field}.parentId`, 100) }),
     depth: object.depth === undefined ? 0 : boundedInteger(object.depth, `${field}.depth`, 8),
-    path,
+    ...(object.role === undefined
+      ? {}
+      : { role: enumeration(object.role, STEP_ROLES, `${field}.role`) satisfies StepRole }),
+    ...(path === undefined ? {} : { path }),
     title: boundedString(object.title, `${field}.title`, 200),
     explanation: boundedString(object.explanation, `${field}.explanation`, 10_000),
-    changeKind: enumeration(
-      object.changeKind,
-      ["add", "modify", "delete", "rename", "context"] as const,
-      `${field}.changeKind`,
-    ) satisfies ChangeKind,
-    anchor: parseAnchor(object.anchor, `${field}.anchor`),
+    changeKind,
+    ...(anchor === undefined ? {} : { anchor }),
     flowAfter: uniqueStringArray(object.flowAfter, `${field}.flowAfter`),
-    targetAvailable: boolean(object.targetAvailable, `${field}.targetAvailable`),
-    ...(object.previousText === undefined
-      ? {}
-      : { previousText: boundedString(object.previousText, `${field}.previousText`, 4_100) }),
+    targetAvailable,
+    ...(previousText === undefined ? {} : { previousText }),
   };
 }
 
@@ -346,6 +530,13 @@ function boolean(value: unknown, field: string): boolean {
 function boundedInteger(value: unknown, field: string, maximum: number): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > maximum) {
     fail(`${field} must be an integer between 0 and ${String(maximum)}`);
+  }
+  return value;
+}
+
+function nonNegativeInteger(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    fail(`${field} must be a non-negative integer`);
   }
   return value;
 }

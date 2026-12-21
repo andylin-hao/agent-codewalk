@@ -59,6 +59,23 @@ export class Range {
   }
 }
 
+export class Selection extends Range {
+  public readonly anchor: Position;
+  public readonly active: Position;
+  public readonly isReversed = false;
+
+  public constructor(
+    startLine: number,
+    startCharacter: number,
+    endLine: number,
+    endCharacter: number,
+  ) {
+    super(startLine, startCharacter, endLine, endCharacter);
+    this.anchor = this.start;
+    this.active = this.end;
+  }
+}
+
 export class Uri {
   private constructor(
     public readonly scheme: string,
@@ -227,6 +244,8 @@ interface MockState {
   configurationListeners: ((event: MockConfigurationChange) => void)[];
   quickPickResponses: unknown[];
   quickPickRequests: unknown[][];
+  inputBoxResponses: (string | undefined)[];
+  clipboardText: string;
   treeDataProviders: Map<string, unknown>;
   webviewProviders: Map<string, unknown>;
   activeTextEditor: MockTextEditor | undefined;
@@ -255,6 +274,8 @@ function createState(): MockState {
     configurationListeners: [],
     quickPickResponses: [],
     quickPickRequests: [],
+    inputBoxResponses: [],
+    clipboardText: "",
     treeDataProviders: new Map<string, unknown>(),
     webviewProviders: new Map<string, unknown>(),
     activeTextEditor: undefined,
@@ -445,6 +466,9 @@ export const window = {
     mockState.quickPickRequests.push(items);
     return Promise.resolve(mockState.quickPickResponses.shift());
   },
+  showInputBox(_options?: unknown): Promise<string | undefined> {
+    return Promise.resolve(mockState.inputBoxResponses.shift());
+  },
   registerTreeDataProvider(identifier: string, provider: unknown): Disposable {
     mockState.treeDataProviders.set(identifier, provider);
     return new Disposable(() => mockState.treeDataProviders.delete(identifier));
@@ -482,5 +506,12 @@ export const env = {
   openExternal: (target: Uri): Promise<boolean> => {
     mockState.executedCommands.push({ command: "openExternal", args: [target] });
     return Promise.resolve(true);
+  },
+  clipboard: {
+    writeText: (value: string): Promise<void> => {
+      mockState.clipboardText = value;
+      return Promise.resolve();
+    },
+    readText: (): Promise<string> => Promise.resolve(mockState.clipboardText),
   },
 };

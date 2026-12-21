@@ -6,37 +6,27 @@ use serde_json::{Value, json};
 use crate::{
     CodeWalkError, CodeWalkService, Result,
     model::{
-        BeginTaskRequest, PublishExplanationRequest, PublishWalkthroughRequest, TaskIdRequest,
+        BeginTaskRequest, InspectBranchDiffRequest, PublishBranchWalkthroughRequest,
+        PublishExplanationRequest, PublishWalkthroughRequest, TaskIdRequest,
     },
     settings::{self, Trigger},
 };
 
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// What a manual trigger replaces the change-path steps with.
+/// Compact server instructions used under the default manual trigger.
 ///
-/// Under a manual trigger the reader asks for a walkthrough when they want one, so an
-/// agent that recorded a baseline before every edit would leave unpublished baselines
-/// behind and nag about them. The explanation path is unchanged, because asking to have
-/// code explained is already a request.
-const MANUAL_TRIGGER: &str = "\
-This workspace is set to publish walkthroughs on request only.
+/// Keeping this tiny avoids burning tokens on every normal coding session while still
+/// telling the agent which tools exist when the user explicitly requests a walkthrough.
+const MANUAL_INSTRUCTIONS: &str = "\
+Agent CodeWalk is set to on-demand mode. Do not call begin_task or publish tools during \
+normal coding unless the user explicitly asks for a walkthrough. When asked to explain the \
+current branch diff, call inspect_branch_diff first and then publish_branch_walkthrough with \
+an overview (problem, design, takeaways, diagram) and top-level conceptual chapters detailing \
+only the core logic blocks. When asked to explain unchanged code, call publish_explanation.";
 
-Do not call begin_task or publish_walkthrough for a coding task unless the user asks for \
-a walkthrough of it. When they do ask before you start, call begin_task immediately \
-before the first file mutation and publish_walkthrough after verification, exactly as \
-below. When they ask only after the work is done, publish without a taskId, include goal \
-and agent, and tell them the resulting degradedBaseline session may include changes made \
-before they asked.
-
-";
-
-/// The workflow, sent during `initialize`.
-///
-/// The portable skill file carries the same guidance, but not every agent loads skills
-/// from a shared directory. Server instructions reach any MCP client, so this text is
-/// what makes the tools usable rather than merely available.
-const INSTRUCTIONS: &str = "\
+/// Full workflow sent during `initialize` only when the user explicitly opts into `auto`.
+const AUTO_INSTRUCTIONS: &str = "\
 Agent CodeWalk turns work on a codebase into a walkthrough the user steps through in \
 VS Code or Cursor, with each block highlighted in place.
 
@@ -44,37 +34,25 @@ If the task CHANGES files:
 1. Immediately before the first file mutation, call begin_task with the user's concrete \
 goal. Keep the returned taskId.
 2. Make the changes, run the tests, and update the documentation as usual.
-3. After verification, call publish_walkthrough with one step per code block a reader \
-should look at. Use workspace-relative paths and current 1-based line ranges, and \
-explain what changed, why, and what the block now controls.
-4. Every changed text hunk must overlap at least one step. Publication fails and names \
-the uncovered hunks if one does not; add steps and retry.
-5. Call abort_task if the task is canceled or ends without file changes.
+3. After verification, call publish_walkthrough with an overview (problem, design, \
+takeaways, diagram) and steps organized under 3 to 5 top-level chapters. Every changed \
+text hunk must overlap at least one step.
+4. Call abort_task if the task is canceled or ends without file changes.
 
-If the task EXPLAINS code without changing it -- analyze, explain, review, trace, walk \
-me through, how does X work, where does Y happen -- call publish_explanation instead. It \
-needs no begin_task and no baseline. Give the answer in the summary, then one step per \
-block the reader must see, in the order that makes the mechanism clear. Still answer in \
-the conversation; the walkthrough is how the user reads the code alongside it.
+If the user asks to explain the CURRENT BRANCH DIFF:
+1. Call inspect_branch_diff first to get the exact branch scope, commits, and changed hunks.
+2. Call publish_branch_walkthrough in pure core-narrative mode: lead with overview (problem, \
+design, takeaways, diagram), organize 3 to 5 conceptual chapters (omit path/lines on chapter \
+parents), and explain only the core logic blocks (5 to 25 lines each). Remaining hunks are \
+recorded automatically.
 
-In both cases, use flowAfter only for genuine runtime or data-flow predecessors; file \
-order is computed for you. Do not write walkthrough files by hand.
+If the task EXPLAINS unchanged code -- analyze, explain, review, trace, walk me through, \
+how does X work, where does Y happen -- call publish_explanation with no begin_task.
 
-Structure it. A reader should meet a handful of steps, not a list of fifty. Give the \
-walkthrough 3 to 7 top-level steps that carry the overall flow, then detail each one with \
-children that name it in parentId. Two levels suits most work; nest deeper only where a \
-child genuinely decomposes again. A parent is a real step with its own block -- the \
-dispatcher, the entry point, the function that delegates -- and may omit startLine and \
-endLine to inherit the block of its first child in the same file. flowAfter may only name \
-a sibling.
-
-How to write it. Keep each range to the block that carries one idea -- 5 to 25 lines, \
-40 at the most -- and split a long function into several steps rather than covering it \
-with one wide range. Give each step three or four sentences: what the block does or what \
-changed, why, and what depends on it next. A change step must state the reason, not only \
-what changed. Write in the language the user is writing in and follow that language's \
-own conventions. Explain and guide; do not restate the title, the path, or the line \
-numbers, and do not write a bulleted changelog.";
+Structure it clearly: 3 to 5 top-level chapters carrying the overall flow, with children \
+naming them in parentId, role tags (chapter/entry/core/data/wiring/guard/test/context), \
+and sibling-only flowAfter edges. Write in the user's language, keep ranges to 5 to 25 \
+lines, and state what changed, why, and how it fits the overall design.";
 
 #[derive(Debug, Deserialize)]
 struct ToolCall {
@@ -152,20 +130,24 @@ fn handle_request(service: &CodeWalkService, request: &Value) -> Option<Value> {
     })
 }
 
-/// The workflow text for a trigger mode.
-///
-/// A manual trigger prepends its rule rather than replacing the workflow, because every
-/// instruction about how to write a walkthrough still applies once one is asked for.
 fn instructions(trigger: Trigger) -> String {
     match trigger {
-        Trigger::Auto => INSTRUCTIONS.to_owned(),
-        Trigger::Manual => format!("{MANUAL_TRIGGER}{INSTRUCTIONS}"),
+        Trigger::Manual => MANUAL_INSTRUCTIONS.to_owned(),
+        Trigger::Auto => AUTO_INSTRUCTIONS.to_owned(),
     }
 }
 
 fn call_tool(service: &CodeWalkService, params: Value) -> Result<Value> {
     let call: ToolCall = serde_json::from_value(params)?;
     let result = match call.name.as_str() {
+        "inspect_branch_diff" => {
+            let request: InspectBranchDiffRequest = serde_json::from_value(call.arguments)?;
+            serde_json::to_value(service.inspect_branch_diff(&request)?)?
+        }
+        "publish_branch_walkthrough" => {
+            let request: PublishBranchWalkthroughRequest = serde_json::from_value(call.arguments)?;
+            serde_json::to_value(service.publish_branch_walkthrough(request)?)?
+        }
         "begin_task" => {
             let request: BeginTaskRequest = serde_json::from_value(call.arguments)?;
             serde_json::to_value(service.begin_task(request)?)?
@@ -203,6 +185,8 @@ fn call_tool(service: &CodeWalkService, params: Value) -> Result<Value> {
 
 fn tool_definitions() -> Vec<Value> {
     vec![
+        branch_inspect_tool(),
+        branch_publish_tool(),
         json!({
             "name": "begin_task",
             "title": "Begin code walkthrough task",
@@ -231,6 +215,7 @@ fn tool_definitions() -> Vec<Value> {
                     "taskId": { "type": "string", "minLength": 1, "description": "The identifier from begin_task. Omit only if mutation already started without a baseline; the session will be marked degraded." },
                     "title": { "type": "string", "minLength": 1, "maxLength": 200 },
                     "summary": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                    "overview": overview_schema(),
                     "goal": { "type": "string", "minLength": 1, "description": "Original task goal used only for a degraded publication without taskId." },
                     "agent": { "enum": ["codex", "claude-code", "opencode", "other"] },
                     "sessionId": { "type": "string", "minLength": 1 },
@@ -241,7 +226,7 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "publish_explanation",
             "title": "Publish code explanation walkthrough",
-            "description": "Publish a navigable explanation of existing code, for a request to analyze, explain, review, trace, or walk through how something works when no files are being changed. The user steps through the explanation in their editor with each block highlighted, instead of reading a wall of prose. Requires no begin_task and no baseline; every step must point at code that exists right now. Use publish_walkthrough instead when the task modified files.",
+            "description": "Publish a navigable explanation of existing code, for a request to analyze, explain, review, trace, or walk through how something works when no files are being changed. The user steps through the explanation in their editor with each block highlighted, instead of reading a wall of prose. Requires no begin_task and no baseline; every anchored step must point at code that exists right now. Use publish_branch_walkthrough for branch diffs or publish_walkthrough for task edits.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -250,6 +235,7 @@ fn tool_definitions() -> Vec<Value> {
                     "title": { "type": "string", "minLength": 1, "maxLength": 200 },
                     "summary": { "type": "string", "minLength": 1, "maxLength": 10000, "description": "The answer in a few sentences, for a reader who has not opened a file yet." },
                     "topic": { "type": "string", "minLength": 1, "description": "The question this explanation answers, in the user's terms." },
+                    "overview": overview_schema(),
                     "agent": { "enum": ["codex", "claude-code", "opencode", "other"] },
                     "sessionId": { "type": "string", "minLength": 1 },
                     "steps": steps_schema()
@@ -269,7 +255,104 @@ fn tool_definitions() -> Vec<Value> {
     ]
 }
 
-/// The step array both publication tools accept.
+fn branch_inspect_tool() -> Value {
+    json!({
+        "name": "inspect_branch_diff",
+        "title": "Inspect current branch diff",
+        "description": "Read-only summary of the current Git branch relative to its merge base (auto-detected default branch or explicit baseRef): commits, changed files, line counts, exact hunks, and excluded generated/binary files. Call this before publish_branch_walkthrough.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "baseRef": { "type": "string", "minLength": 1, "description": "Optional Git base ref (e.g. main, origin/main, HEAD~1). Auto-detected when omitted." },
+                "includeWorkingTree": { "type": "boolean", "description": "Include staged, unstaged, and untracked changes in addition to branch commits (default true)." }
+            }
+        }
+    })
+}
+
+fn branch_publish_tool() -> Value {
+    json!({
+        "name": "publish_branch_walkthrough",
+        "title": "Publish branch diff walkthrough",
+        "description": "Publish a clear, top-down core-narrative walkthrough of the current Git branch diff. Provide a structured overview (problem, design, takeaways, architecture diagram), 3 to 5 conceptual chapter parents, and focused core code steps. Boilerplate or low-signal hunks may be omitted and are listed separately automatically.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "summary", "steps"],
+            "properties": {
+                "baseRef": { "type": "string", "minLength": 1, "description": "Optional Git base ref matching inspect_branch_diff." },
+                "includeWorkingTree": { "type": "boolean", "description": "Include uncommitted workspace changes (default true)." },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "summary": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                "overview": overview_schema(),
+                "goal": { "type": "string", "minLength": 1 },
+                "agent": { "enum": ["codex", "claude-code", "opencode", "other"] },
+                "sessionId": { "type": "string", "minLength": 1 },
+                "steps": steps_schema()
+            }
+        }
+    })
+}
+
+fn overview_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["problem", "design"],
+        "description": "Structured top-down architecture overview shown before stepping into code blocks.",
+        "properties": {
+            "problem": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "What problem or requirement this change solves." },
+            "design": { "type": "string", "minLength": 1, "maxLength": 10000, "description": "Overall architecture, before-vs-after mental model, and key design decisions." },
+            "takeaways": {
+                "type": "array",
+                "maxItems": 20,
+                "items": { "type": "string", "minLength": 1, "maxLength": 500 },
+                "description": "Key invariants, risks, or review focus points."
+            },
+            "diagram": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["nodes", "edges"],
+                "description": "High-level component/flow graph rendered interactively on the overview page.",
+                "properties": {
+                    "nodes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 30,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "label"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 100 },
+                                "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+                                "detail": { "type": "string", "minLength": 1, "maxLength": 300 },
+                                "stepId": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Optional chapter or step id opened when clicking this diagram node." }
+                            }
+                        }
+                    },
+                    "edges": {
+                        "type": "array",
+                        "maxItems": 60,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["from", "to"],
+                            "properties": {
+                                "from": { "type": "string", "minLength": 1, "maxLength": 100 },
+                                "to": { "type": "string", "minLength": 1, "maxLength": 100 },
+                                "label": { "type": "string", "minLength": 1, "maxLength": 100 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// The step array all publication tools accept.
 fn steps_schema() -> Value {
     json!({
         "type": "array",
@@ -278,12 +361,13 @@ fn steps_schema() -> Value {
         "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "path", "title", "explanation"],
+            "required": ["id", "title", "explanation"],
             "properties": {
                 "id": { "type": "string", "minLength": 1, "maxLength": 100 },
-                "path": { "type": "string", "minLength": 1, "description": "Workspace-relative path." },
-                "parentId": { "type": "string", "minLength": 1, "maxLength": 100, "description": "The step this one details. Omit for a top-level step. Steps nest arbitrarily deep; two levels is usually right." },
-                "startLine": { "type": "integer", "minimum": 1, "description": "Required, except on a step that has children: it then inherits the block of its first child in the same file." },
+                "path": { "type": "string", "minLength": 1, "description": "Workspace-relative path. Omit together with startLine/endLine for a conceptual chapter parent that groups child steps." },
+                "parentId": { "type": "string", "minLength": 1, "maxLength": 100, "description": "The chapter or parent step this one details. Omit at the top level." },
+                "role": { "enum": ["chapter", "entry", "core", "data", "wiring", "guard", "test", "context"], "description": "Narrative role of this block in the overall design." },
+                "startLine": { "type": "integer", "minimum": 1, "description": "Required for leaf steps. May be omitted on a parent step." },
                 "endLine": { "type": "integer", "minimum": 1 },
                 "title": { "type": "string", "minLength": 1, "maxLength": 200 },
                 "explanation": { "type": "string", "minLength": 1, "maxLength": 10000 },
@@ -366,6 +450,8 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "inspect_branch_diff",
+                "publish_branch_walkthrough",
                 "begin_task",
                 "publish_walkthrough",
                 "publish_explanation",
@@ -412,64 +498,24 @@ mod tests {
     }
 
     #[test]
-    fn instructions_cover_both_publication_paths() {
-        let workspace = tempdir().unwrap();
-        let state = tempdir().unwrap();
-        let service = CodeWalkService::new(
-            workspace.path(),
-            Storage::new(state.path().to_owned()).unwrap(),
-        )
-        .unwrap();
-        let response = handle_request(
-            &service,
-            &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
-        )
-        .unwrap();
-        let instructions = response["result"]["instructions"].as_str().unwrap();
-        assert!(instructions.contains("publish_walkthrough"));
-        assert!(instructions.contains("publish_explanation"));
-        assert!(instructions.contains("no begin_task"));
-    }
-
-    /// An agent that never loads the skill still gets the presentation rules, so the
-    /// instructions are the only place they are guaranteed to arrive.
-    #[test]
-    fn a_manual_trigger_forbids_an_unrequested_baseline() {
+    fn manual_instructions_stay_compact_and_forbid_unrequested_baselines() {
         let text = super::instructions(crate::settings::Trigger::Manual);
-        assert!(text.contains("on request only"));
-        assert!(text.contains("unless the user asks"));
-        // The rule is prepended, so everything about writing a walkthrough still applies.
-        assert!(text.contains("3 to 7 top-level steps"));
+        assert!(text.contains("on-demand mode"));
+        assert!(text.contains("unless the user explicitly asks"));
+        assert!(text.contains("inspect_branch_diff"));
+        assert!(text.contains("publish_branch_walkthrough"));
         assert!(text.contains("publish_explanation"));
+        assert!(text.len() < 600, "manual instructions should stay compact");
     }
 
     #[test]
-    fn an_automatic_trigger_says_nothing_about_asking() {
+    fn automatic_instructions_cover_change_branch_and_explanation_paths() {
         let text = super::instructions(crate::settings::Trigger::Auto);
-        assert!(!text.contains("on request only"));
         assert!(text.contains("Immediately before the first file mutation"));
-    }
-
-    #[test]
-    fn instructions_state_how_to_write_a_step() {
-        let workspace = tempdir().unwrap();
-        let state = tempdir().unwrap();
-        let service = CodeWalkService::new(
-            workspace.path(),
-            Storage::new(state.path().to_owned()).unwrap(),
-        )
-        .unwrap();
-        let response = handle_request(
-            &service,
-            &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
-        )
-        .unwrap();
-        let instructions = response["result"]["instructions"].as_str().unwrap();
-        assert!(instructions.contains("3 to 7 top-level steps"));
-        assert!(instructions.contains("parentId"));
-        assert!(instructions.contains("5 to 25 lines"));
-        assert!(instructions.contains("must state the reason"));
-        assert!(instructions.contains("language the user is writing in"));
+        assert!(text.contains("publish_walkthrough"));
+        assert!(text.contains("publish_branch_walkthrough"));
+        assert!(text.contains("publish_explanation"));
+        assert!(text.contains("parentId"));
     }
 
     #[test]
