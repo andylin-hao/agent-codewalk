@@ -147,8 +147,10 @@ at any time. The extension invokes the selected CLI in read-only mode to inspect
 
 - Opens on an **Overview** page with the problem statement, overall design, key takeaways,
   and a clickable architecture diagram.
-- Groups core logic under top-level conceptual chapters with breadcrumbs, role badges,
-  compact inline diffs, and full before/after comparisons against the branch merge base.
+- Groups core logic along the real call chain (entry/caller before callees) with top-of-card
+  transition bridges, selective inline visuals (`pipeline`, `branches`, `layout`, and
+  `sequence` diagrams only where graphics beat prose), compact inline diffs, and full
+  before/after comparisons against the branch merge base.
 - Lists remaining boilerplate or secondary changed files separately so they never crowd
   out the core story.
 - Lets you ask read-only follow-up questions directly on the overview, any step, via

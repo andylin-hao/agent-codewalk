@@ -28,6 +28,119 @@ pub enum StepRole {
     Context,
 }
 
+/// Visual tone for one branch outcome inside a `branches` step diagram.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BranchTone {
+    Normal,
+    Ok,
+    Warn,
+    Error,
+}
+
+/// Layout axis for a `layout` step diagram.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LayoutDirection {
+    Horizontal,
+    Vertical,
+}
+
+/// Arrow style for a message inside a `sequence` step diagram.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SequenceMessageKind {
+    Call,
+    Reply,
+    Async,
+}
+
+/// One stage inside a `pipeline` step visual.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct PipelineStage {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<bool>,
+}
+
+/// One conditional outcome inside a `branches` step visual.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct BranchCase {
+    pub when: String,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<BranchTone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<bool>,
+}
+
+/// One contiguous segment or layer inside a `layout` step visual.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct LayoutBlock {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<bool>,
+}
+
+/// One directional message inside a `sequence` step visual.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct SequenceMessage {
+    pub from: String,
+    pub to: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SequenceMessageKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<bool>,
+}
+
+/// Compact, structured visual explanation embedded inside an individual step card.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+#[serde(deny_unknown_fields)]
+pub enum StepVisual {
+    Pipeline {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        stages: Vec<PipelineStage>,
+    },
+    Branches {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        condition: String,
+        cases: Vec<BranchCase>,
+    },
+    Layout {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<LayoutDirection>,
+        blocks: Vec<LayoutBlock>,
+    },
+    Sequence {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        actors: Vec<String>,
+        messages: Vec<SequenceMessage>,
+    },
+}
+
 /// A node in the high-level architecture or flow diagram shown on the overview page.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -181,6 +294,8 @@ pub struct StepInput {
     pub title: String,
     #[serde(default)]
     pub transition: Option<String>,
+    #[serde(default)]
+    pub visual: Option<StepVisual>,
     pub explanation: String,
     #[serde(default)]
     pub role: Option<StepRole>,
@@ -386,6 +501,8 @@ pub struct WalkthroughStep {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<StepVisual>,
     pub explanation: String,
     pub change_kind: ChangeKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]

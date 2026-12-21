@@ -4,6 +4,25 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.8
+
+### Selective structured in-step visuals
+
+- Add an optional backward-compatible `step.visual` field across the persisted v1 JSON
+  Schema, Rust MCP companion, MCP tool schemas, TypeScript validator, and sidebar step
+  cards, supporting four compact narrow-sidebar-friendly diagram primitives rendered
+  locally with safe HTML/SVG:
+  - `pipeline` (3–6 stages with optional `detail`, `edgeLabel`, and current-stage highlight)
+  - `branches` (decision condition + 2–5 conditional cases with semantic `ok`/`warn`/`error`
+    indicators and highlight)
+  - `layout` (horizontal weighted segmented bar or vertical layered stack of 2–8 blocks)
+  - `sequence` (2–3 actor swimlanes with 2–6 numbered `call`/`reply`/`async` messages)
+- Prevent gratuitous diagrams via three guardrails: schema/Rust minimum-item thresholds
+  (rejecting trivial 2-box pipelines, 1-case branches, 1-block layouts, or self/unknown
+  sequence actors), an explicit 20–40% core-step budget with prose-only rules in prompts
+  and `SKILL.md` (for *why*/trade-offs, simple guards, wiring glue, or overview repeats),
+  and tightened 1–2 sentence explanations whenever a step carries a visual.
+
 ## 0.9.7
 
 ### Automatic owned agent integration upgrades

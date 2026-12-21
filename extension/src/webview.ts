@@ -503,6 +503,7 @@ export function html(messages: Messages = messagesFor("en")): string {
         </div>
         <h2 id="step-title"></h2>
         <button id="path" class="path" type="button" title="Open this location"></button>
+        <div id="step-visual" class="step-visual" hidden></div>
         <div id="explanation" class="rich-text"></div>
         <div id="chapter-children" class="chapter-children" hidden></div>
         <details id="inline-diff-box" class="inline-diff-box" hidden>
@@ -873,6 +874,127 @@ function styles(): string {
       font-family: var(--vscode-editor-font-family); font-size: .84em; overflow-wrap: anywhere;
     }
     .path:hover { text-decoration: underline; background: none; }
+
+    .step-visual {
+      margin: 0 0 10px;
+      padding: 8px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+    }
+    .visual-head { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+    .visual-kind-tag {
+      flex: none; font-size: .68em; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+      padding: 1px 6px; border-radius: 8px;
+      color: var(--vscode-textLink-foreground); border: 1px solid currentColor;
+    }
+    .visual-title { font-size: .82em; font-weight: 600; overflow-wrap: anywhere; }
+    .visual-now-tag {
+      flex: none; font-size: .68em; font-weight: 600; padding: 0 5px; border-radius: 8px;
+      color: var(--vscode-button-foreground); background: var(--vscode-button-background);
+    }
+
+    .vis-pipeline { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+    .vis-stage {
+      display: flex; align-items: flex-start; gap: 7px; padding: 6px 8px; border-radius: 5px;
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      background: var(--vscode-editorWidget-background, transparent);
+    }
+    .vis-stage.active {
+      border-color: var(--vscode-textLink-foreground);
+      border-left-width: 3px;
+      background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, .12));
+    }
+    .vis-stage-num {
+      flex: none; width: 17px; height: 17px; border-radius: 50%; margin-top: 1px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: .72em; font-weight: 600; font-variant-numeric: tabular-nums;
+      color: var(--vscode-descriptionForeground);
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+    }
+    .vis-stage.active .vis-stage-num {
+      color: var(--vscode-button-foreground); background: var(--vscode-button-background); border-color: transparent;
+    }
+    .vis-stage-body { flex: 1; min-width: 0; }
+    .vis-stage-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .vis-stage-label { font-size: .84em; font-weight: 600; overflow-wrap: anywhere; }
+    .vis-stage-detail { font-size: .76em; color: var(--vscode-descriptionForeground); margin-top: 2px; line-height: 1.35; overflow-wrap: anywhere; }
+    .vis-connector {
+      display: flex; align-items: center; justify-content: center; gap: 5px;
+      padding: 2px 0; font-size: .74em; color: var(--vscode-descriptionForeground);
+    }
+    .vis-connector-arrow { color: var(--vscode-textLink-foreground); font-weight: 600; }
+    .vis-edge-pill {
+      padding: 0 6px; border-radius: 8px;
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      background: var(--vscode-editorWidget-background, transparent);
+    }
+
+    .vis-decision {
+      display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 5px;
+      font-size: .84em; font-weight: 600; margin-bottom: 6px;
+      border: 1px solid var(--vscode-textLink-foreground);
+      background: var(--vscode-editorWidget-background, transparent);
+    }
+    .vis-decision-mark { color: var(--vscode-textLink-foreground); flex: none; }
+    .vis-branches { display: flex; flex-direction: column; gap: 5px; padding-left: 10px; border-left: 2px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
+    .vis-branch {
+      padding: 5px 8px; border-radius: 5px; font-size: .82em;
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      border-left-width: 3px;
+      background: var(--vscode-editorWidget-background, transparent);
+    }
+    .vis-branch.tone-ok { border-left-color: var(--vscode-gitDecoration-addedResourceForeground, #2ea043); }
+    .vis-branch.tone-warn { border-left-color: var(--vscode-editorWarning-foreground, #d29922); }
+    .vis-branch.tone-error { border-left-color: var(--vscode-editorError-foreground, #f85149); }
+    .vis-branch.active { border-color: var(--vscode-textLink-foreground); background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, .12)); }
+    .vis-branch-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 2px; }
+    .vis-branch-when { font-weight: 600; font-family: var(--vscode-editor-font-family); font-size: .92em; overflow-wrap: anywhere; }
+    .vis-branch-outcome { color: var(--vscode-descriptionForeground); line-height: 1.35; overflow-wrap: anywhere; }
+
+    .vis-layout-bar { display: flex; flex-wrap: wrap; gap: 4px; }
+    .vis-layout-stack { display: flex; flex-direction: column; gap: 4px; }
+    .vis-block {
+      min-width: 72px; padding: 6px 7px; border-radius: 5px;
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      border-top-width: 3px;
+      border-top-color: var(--vscode-charts-blue, var(--vscode-textLink-foreground));
+      background: var(--vscode-editorWidget-background, transparent);
+    }
+    .vis-block.accent-1 { border-top-color: var(--vscode-charts-purple, #b180d7); }
+    .vis-block.accent-2 { border-top-color: var(--vscode-charts-green, #3fb950); }
+    .vis-block.accent-3 { border-top-color: var(--vscode-charts-orange, #d29922); }
+    .vis-block.active {
+      border-color: var(--vscode-textLink-foreground);
+      background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, .12));
+    }
+    .vis-block-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+    .vis-block-label { font-size: .82em; font-weight: 600; overflow-wrap: anywhere; }
+    .vis-block-detail { font-size: .74em; color: var(--vscode-descriptionForeground); margin-top: 2px; line-height: 1.3; overflow-wrap: anywhere; }
+
+    .vis-seq-actors { display: grid; gap: 6px; margin-bottom: 6px; }
+    .vis-seq-actor {
+      text-align: center; font-size: .78em; font-weight: 600; padding: 4px 5px; border-radius: 5px;
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      background: var(--vscode-editorWidget-background, transparent);
+      overflow-wrap: anywhere;
+    }
+    .vis-seq-rows { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
+    .vis-seq-guides { position: absolute; inset: 0; display: grid; pointer-events: none; }
+    .vis-seq-guide { position: relative; }
+    .vis-seq-guide::before {
+      content: ""; position: absolute; top: 0; bottom: 0; left: 50%;
+      border-left: 1px dashed var(--vscode-editorWidget-border, var(--vscode-panel-border));
+      opacity: .7;
+    }
+    .vis-seq-row { position: relative; z-index: 1; padding: 2px 0; border-radius: 4px; }
+    .vis-seq-row.active { background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, .12)); }
+    .vis-seq-label {
+      display: flex; align-items: center; justify-content: center; gap: 4px;
+      font-size: .76em; padding: 0 4px; text-align: center; overflow-wrap: anywhere;
+    }
+    .vis-seq-async { font-size: .84em; padding: 0 4px; border-radius: 6px; border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); color: var(--vscode-descriptionForeground); }
+    .vis-seq-arrow { display: block; width: 100%; height: 14px; overflow: visible; }
 
     .rich-text p { margin: 0 0 6px; }
     .rich-text p:last-child { margin-bottom: 0; }
@@ -1931,6 +2053,7 @@ function script(): string {
         text('path', step.path + ':' + step.anchor.startLine + '-' + step.anchor.endLine);
       }
 
+      renderStepVisual(step.visual);
       renderRichText(byId('explanation'), step.explanation);
       renderChapterChildren(conceptual);
       renderInlineDiff();
@@ -2005,6 +2128,254 @@ function script(): string {
         ? (next.path + (next.startLine ? ':' + next.startLine : ''))
         : (next.role ? ((MESSAGES.roles && MESSAGES.roles[next.role]) || next.role) : '');
       text('next-preview-meta', meta);
+    }
+
+    function makeCurrentBadge() {
+      const tag = document.createElement('span');
+      tag.className = 'visual-now-tag';
+      tag.textContent = MESSAGES.visualCurrent;
+      return tag;
+    }
+
+    function renderStepVisual(visual) {
+      const container = byId('step-visual');
+      if (!visual || !visual.kind) {
+        container.hidden = true;
+        container.replaceChildren();
+        return;
+      }
+      container.hidden = false;
+      const frag = document.createDocumentFragment();
+      const head = document.createElement('div');
+      head.className = 'visual-head';
+      const kindTag = document.createElement('span');
+      kindTag.className = 'visual-kind-tag';
+      kindTag.textContent = (MESSAGES.visualKinds && MESSAGES.visualKinds[visual.kind]) || visual.kind;
+      head.appendChild(kindTag);
+      if (visual.title) {
+        const titleEl = document.createElement('span');
+        titleEl.className = 'visual-title';
+        titleEl.textContent = visual.title;
+        head.appendChild(titleEl);
+      }
+      frag.appendChild(head);
+
+      if (visual.kind === 'pipeline') {
+        frag.appendChild(buildPipelineVisual(visual));
+      } else if (visual.kind === 'branches') {
+        frag.appendChild(buildBranchesVisual(visual));
+      } else if (visual.kind === 'layout') {
+        frag.appendChild(buildLayoutVisual(visual));
+      } else if (visual.kind === 'sequence') {
+        frag.appendChild(buildSequenceVisual(visual));
+      }
+      container.replaceChildren(frag);
+    }
+
+    function buildPipelineVisual(visual) {
+      const root = document.createElement('div');
+      root.className = 'vis-pipeline';
+      const stages = visual.stages || [];
+      stages.forEach((stage, idx) => {
+        const card = document.createElement('div');
+        card.className = 'vis-stage' + (stage.highlight ? ' active' : '');
+        const num = document.createElement('span');
+        num.className = 'vis-stage-num';
+        num.textContent = String(idx + 1);
+        const body = document.createElement('div');
+        body.className = 'vis-stage-body';
+        const top = document.createElement('div');
+        top.className = 'vis-stage-top';
+        const lbl = document.createElement('span');
+        lbl.className = 'vis-stage-label';
+        lbl.textContent = stage.label;
+        top.appendChild(lbl);
+        if (stage.highlight) top.appendChild(makeCurrentBadge());
+        body.appendChild(top);
+        if (stage.detail) {
+          const det = document.createElement('div');
+          det.className = 'vis-stage-detail';
+          det.textContent = stage.detail;
+          body.appendChild(det);
+        }
+        card.appendChild(num);
+        card.appendChild(body);
+        root.appendChild(card);
+
+        if (idx < stages.length - 1) {
+          const conn = document.createElement('div');
+          conn.className = 'vis-connector';
+          const arrow = document.createElement('span');
+          arrow.className = 'vis-connector-arrow';
+          arrow.setAttribute('aria-hidden', 'true');
+          arrow.textContent = '\u2193';
+          conn.appendChild(arrow);
+          if (stage.edgeLabel) {
+            const pill = document.createElement('span');
+            pill.className = 'vis-edge-pill';
+            pill.textContent = stage.edgeLabel;
+            conn.appendChild(pill);
+          }
+          root.appendChild(conn);
+        }
+      });
+      return root;
+    }
+
+    function buildBranchesVisual(visual) {
+      const root = document.createElement('div');
+      const decision = document.createElement('div');
+      decision.className = 'vis-decision';
+      const mark = document.createElement('span');
+      mark.className = 'vis-decision-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.textContent = '\u25c6';
+      const cond = document.createElement('span');
+      cond.textContent = visual.condition;
+      decision.appendChild(mark);
+      decision.appendChild(cond);
+      root.appendChild(decision);
+
+      const list = document.createElement('div');
+      list.className = 'vis-branches';
+      const toneIcons = { ok: '\u2713 ', warn: '! ', error: '\u2715 ' };
+      (visual.cases || []).forEach((item) => {
+        const tone = item.tone || 'normal';
+        const card = document.createElement('div');
+        card.className = 'vis-branch tone-' + tone + (item.highlight ? ' active' : '');
+        const top = document.createElement('div');
+        top.className = 'vis-branch-top';
+        const when = document.createElement('span');
+        when.className = 'vis-branch-when';
+        when.textContent = (toneIcons[tone] || '') + item.when;
+        top.appendChild(when);
+        if (item.highlight) top.appendChild(makeCurrentBadge());
+        const out = document.createElement('div');
+        out.className = 'vis-branch-outcome';
+        out.textContent = '\u2192 ' + item.outcome;
+        card.appendChild(top);
+        card.appendChild(out);
+        list.appendChild(card);
+      });
+      root.appendChild(list);
+      return root;
+    }
+
+    function buildLayoutVisual(visual) {
+      const vertical = visual.direction === 'vertical';
+      const root = document.createElement('div');
+      root.className = vertical ? 'vis-layout-stack' : 'vis-layout-bar';
+      (visual.blocks || []).forEach((block, idx) => {
+        const cell = document.createElement('div');
+        cell.className = 'vis-block accent-' + String(idx % 4) + (block.highlight ? ' active' : '');
+        if (!vertical) {
+          const weight = Math.max(1, Number(block.weight || 1));
+          cell.style.flex = String(weight) + ' 1 72px';
+        }
+        const top = document.createElement('div');
+        top.className = 'vis-block-top';
+        const lbl = document.createElement('span');
+        lbl.className = 'vis-block-label';
+        lbl.textContent = block.label;
+        top.appendChild(lbl);
+        if (block.highlight) top.appendChild(makeCurrentBadge());
+        cell.appendChild(top);
+        if (block.detail) {
+          const det = document.createElement('div');
+          det.className = 'vis-block-detail';
+          det.textContent = block.detail;
+          cell.appendChild(det);
+        }
+        root.appendChild(cell);
+      });
+      return root;
+    }
+
+    function buildSequenceVisual(visual) {
+      const actors = visual.actors || [];
+      const count = Math.max(2, actors.length);
+      const colTemplate = 'repeat(' + String(count) + ', minmax(0, 1fr))';
+      const actorIndex = {};
+      actors.forEach((name, idx) => { actorIndex[name] = idx; });
+
+      const root = document.createElement('div');
+      const header = document.createElement('div');
+      header.className = 'vis-seq-actors';
+      header.style.gridTemplateColumns = colTemplate;
+      actors.forEach((name) => {
+        const pill = document.createElement('div');
+        pill.className = 'vis-seq-actor';
+        pill.textContent = name;
+        header.appendChild(pill);
+      });
+      root.appendChild(header);
+
+      const rows = document.createElement('div');
+      rows.className = 'vis-seq-rows';
+      const guides = document.createElement('div');
+      guides.className = 'vis-seq-guides';
+      guides.style.gridTemplateColumns = colTemplate;
+      for (let i = 0; i < count; i += 1) {
+        const g = document.createElement('div');
+        g.className = 'vis-seq-guide';
+        guides.appendChild(g);
+      }
+      rows.appendChild(guides);
+
+      const ns = 'http://www.w3.org/2000/svg';
+      (visual.messages || []).forEach((msg, idx) => {
+        const fromIdx = actorIndex[msg.from];
+        const toIdx = actorIndex[msg.to];
+        if (fromIdx === undefined || toIdx === undefined) return;
+        const x1 = ((fromIdx + 0.5) / count) * 300;
+        const x2 = ((toIdx + 0.5) / count) * 300;
+        const dir = x2 >= x1 ? 1 : -1;
+        const tipX = x2 - dir * 5;
+
+        const row = document.createElement('div');
+        row.className = 'vis-seq-row' + (msg.highlight ? ' active' : '');
+
+        const lbl = document.createElement('div');
+        lbl.className = 'vis-seq-label';
+        const txt = document.createElement('span');
+        txt.textContent = String(idx + 1) + '. ' + msg.label;
+        lbl.appendChild(txt);
+        if (msg.kind === 'async') {
+          const asyncTag = document.createElement('span');
+          asyncTag.className = 'vis-seq-async';
+          asyncTag.textContent = 'async';
+          lbl.appendChild(asyncTag);
+        }
+        if (msg.highlight) lbl.appendChild(makeCurrentBadge());
+        row.appendChild(lbl);
+
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('class', 'vis-seq-arrow');
+        svg.setAttribute('viewBox', '0 0 300 14');
+        svg.setAttribute('aria-hidden', 'true');
+        const line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', String(x1));
+        line.setAttribute('y1', '7');
+        line.setAttribute('x2', String(tipX));
+        line.setAttribute('y2', '7');
+        line.setAttribute('stroke', 'var(--vscode-textLink-foreground)');
+        line.setAttribute('stroke-width', msg.highlight ? '2' : '1.5');
+        if (msg.kind === 'reply') {
+          line.setAttribute('stroke-dasharray', '4 3');
+        } else if (msg.kind === 'async') {
+          line.setAttribute('stroke-dasharray', '2 2');
+        }
+        const head = document.createElementNS(ns, 'polygon');
+        head.setAttribute('points',
+          String(x2) + ',7 ' + String(x2 - dir * 7) + ',3 ' + String(x2 - dir * 7) + ',11');
+        head.setAttribute('fill', 'var(--vscode-textLink-foreground)');
+        svg.appendChild(line);
+        svg.appendChild(head);
+        row.appendChild(svg);
+        rows.appendChild(row);
+      });
+      root.appendChild(rows);
+      return root;
     }
 
     function renderChapterChildren(conceptual) {

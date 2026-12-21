@@ -28,6 +28,7 @@ fn accepts_the_shared_branch_fixture() {
     assert!(walkthrough.steps[0].anchor.is_none());
     assert!(walkthrough.steps[1].anchor.is_some());
     assert!(walkthrough.steps[1].transition.is_some());
+    assert!(walkthrough.steps[1].visual.is_some());
     assert_eq!(walkthrough.uncovered_hunks.len(), 1);
 }
 

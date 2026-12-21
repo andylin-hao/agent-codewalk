@@ -89,6 +89,7 @@ describe("parseWalkthrough", () => {
     expect(parsed.steps[0]?.anchor).toBeUndefined();
     expect(parsed.steps[0]?.role).toBe("chapter");
     expect(parsed.steps[1]?.transition).toContain("auth_middleware");
+    expect(parsed.steps[1]?.visual?.kind).toBe("branches");
     expect(parsed.uncoveredHunks).toHaveLength(1);
     expect(validateAgainstSchema(validBranch), JSON.stringify(validateAgainstSchema.errors)).toBe(
       true,
@@ -233,5 +234,128 @@ describe("parseWalkthrough", () => {
     const longTransition = structuredClone(negative.base);
     assign(longTransition, ["steps", "0", "transition"], "x".repeat(501));
     expect(() => parseWalkthrough(longTransition)).toThrow(/at most 500 characters/u);
+  });
+
+  it("validates all four structured step visual kinds and enforces their minimum and semantic rules", () => {
+    const validVisuals = [
+      {
+        kind: "pipeline",
+        title: "Allocation pipeline",
+        stages: [
+          { label: "Estimate", detail: "Compute bytes", edgeLabel: "sizes" },
+          { label: "Plan", detail: "Merge slabs", edgeLabel: "slices", highlight: true },
+          { label: "Commit" },
+        ],
+      },
+      {
+        kind: "branches",
+        condition: "Free blocks sufficient?",
+        cases: [
+          { when: "yes", outcome: "Allocate directly", tone: "ok" },
+          { when: "fragmented", outcome: "Compact & stitch", tone: "warn", highlight: true },
+          { when: "empty", outcome: "Evict LRU slab" },
+        ],
+      },
+      {
+        kind: "layout",
+        title: "Slab memory layout",
+        direction: "horizontal",
+        blocks: [
+          { label: "Header", detail: "16B", weight: 1 },
+          { label: "Slot 0", detail: "256 tok", weight: 4, highlight: true },
+          { label: "Free", weight: 2 },
+        ],
+      },
+      {
+        kind: "layout",
+        direction: "vertical",
+        blocks: [{ label: "L1" }, { label: "L2" }],
+      },
+      {
+        kind: "sequence",
+        title: "Allocation handshake",
+        actors: ["Scheduler", "SlabPool", "Worker"],
+        messages: [
+          { from: "Scheduler", to: "SlabPool", label: "alloc()", kind: "call", highlight: true },
+          { from: "SlabPool", to: "Worker", label: "sync()", kind: "async" },
+          { from: "Worker", to: "Scheduler", label: "ready", kind: "reply" },
+        ],
+      },
+    ];
+    for (const visual of validVisuals) {
+      const document = structuredClone(negative.base);
+      assign(document, ["steps", "0", "visual"], visual);
+      expect(parseWalkthrough(document).steps[0]?.visual).toEqual(visual);
+      expect(validateAgainstSchema(document), JSON.stringify(validateAgainstSchema.errors)).toBe(
+        true,
+      );
+    }
+
+    const invalidCases: [unknown, RegExp][] = [
+      [
+        { kind: "branches", condition: "ok?", cases: [{ when: "yes", outcome: "go" }] },
+        /between 2 and 5 items/u,
+      ],
+      [
+        {
+          kind: "layout",
+          blocks: [
+            { label: "A", weight: 0 },
+            { label: "B", weight: 1 },
+          ],
+        },
+        /integer between 1 and 12/u,
+      ],
+      [
+        { kind: "layout", blocks: [{ label: "Only one" }] },
+        /between 2 and 8 items/u,
+      ],
+      [
+        {
+          kind: "sequence",
+          actors: ["A", "A"],
+          messages: [
+            { from: "A", to: "A", label: "m1" },
+            { from: "A", to: "A", label: "m2" },
+          ],
+        },
+        /duplicate actor/u,
+      ],
+      [
+        {
+          kind: "sequence",
+          actors: ["A", "B"],
+          messages: [
+            { from: "Ghost", to: "B", label: "m1" },
+            { from: "B", to: "A", label: "m2" },
+          ],
+        },
+        /from references unknown actor/u,
+      ],
+      [
+        {
+          kind: "sequence",
+          actors: ["A", "B"],
+          messages: [
+            { from: "A", to: "A", label: "self" },
+            { from: "B", to: "A", label: "m2" },
+          ],
+        },
+        /cannot connect actor A to itself/u,
+      ],
+      [
+        {
+          kind: "sequence",
+          actors: ["A", "B"],
+          messages: [{ from: "A", to: "B", label: "only-one" }],
+        },
+        /between 2 and 6 items/u,
+      ],
+    ];
+    for (const [visual, pattern] of invalidCases) {
+      const document = structuredClone(negative.base);
+      assign(document, ["steps", "0", "visual"], visual);
+      expect(() => parseWalkthrough(document)).toThrow(pattern);
+    }
   });
 });

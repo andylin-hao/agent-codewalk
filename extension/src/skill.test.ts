@@ -88,4 +88,9 @@ describe("the portable skill", () => {
     expect(skill).toContain("Entry-first, caller-before-callee narrative");
     expect(skill).toContain("Bridge every step with `transition`");
   });
+
+  it("guides selective in-step visuals without over-drawing when prose is clearer", () => {
+    expect(skill).toContain("Selective in-step visuals (`step.visual`)");
+    expect(skill).toContain("when plain prose is better");
+  });
 });

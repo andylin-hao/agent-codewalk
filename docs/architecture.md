@@ -125,9 +125,13 @@ The companion derives two complete orders:
   get scrambled back into bottom-up source order.
 
 Each step may also carry an optional `transition` string (up to 500 characters) explaining
-how control or data arrives from the previous step or caller; the sidebar renders it as a
-bridge banner at the top of the step card with clickable `path:line` caller links, paired
-with a clickable next-step preview at the bottom of the card.
+how control or data arrives from the previous step or caller, and an optional structured
+`visual` (`pipeline`, `branches`, `layout`, or `sequence`, validated with minimum item
+thresholds so trivial diagrams are rejected) rendered locally in the sidebar when a compact
+graphic explains internal flow, branching, memory layout, or cross-component interaction
+faster than prose. The sidebar renders `transition` as a bridge banner at the top of the
+step card with clickable `path:line` caller links, paired with a clickable next-step preview
+at the bottom of the card.
 
 The extension graph displays the second relationship, while expansion and collapse follow
 the first. Keyboard navigation moves through visible steps so a collapsed subtree is not

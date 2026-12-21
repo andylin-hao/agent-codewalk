@@ -104,6 +104,17 @@ Do not:
 - Explain what the code already says plainly. A getter that returns a field needs no step.
 - Write a bulleted changelog. This is prose the reader follows in order.
 
+## Selective in-step visuals (`step.visual`)
+
+Use optional `step.visual` only when a compact graphic communicates structure faster than prose — typically on **20–40% of core mechanism steps** (never every step):
+
+- **`pipeline`** (3–6 `stages`, optional `highlight: true` marking the current block): multi-stage processing or data-transformation chains.
+- **`branches`** (`condition` + 2–5 `cases` with `when`/`outcome`/`tone`): multi-way dispatch, fallback strategies, or state branching.
+- **`layout`** (2–8 `blocks`, optional `direction` and `weight`): memory, `slab`/`arena`/`KV cache`, tensor, packet, or layered layouts.
+- **`sequence`** (2–3 `actors`, 2–6 `messages`): cross-component calls, synchronization, or async callbacks.
+
+Do **not** attach a `visual` when plain prose is better: explaining *why*, trade-offs, or risks; simple single-check guards, error pass-through, or wiring glue; 2-step trivial wrappers; or anything that merely repeats `overview.diagram`. Whenever a step includes a `visual`, tighten `explanation` to 1–2 crisp sentences covering only the *why*, invariants, or edge cases rather than narrating every box in the graphic.
+
 ## Using flowAfter
 
 `flowAfter` orders one set of siblings, and is also what the sidebar graph draws: one step per row at the level being read, with a line from each step down to whatever depends on it. It is a dependency list, not a narrative order, and file order is already computed for you.

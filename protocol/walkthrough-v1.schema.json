@@ -254,6 +254,7 @@
           "minLength": 1,
           "maxLength": 500
         },
+        "visual": { "$ref": "#/$defs/stepVisual" },
         "explanation": { "type": "string", "minLength": 1, "maxLength": 10000 },
         "changeKind": {
           "description": "context marks a block that did not change (or a conceptual chapter) needed to follow the walkthrough.",
@@ -273,6 +274,121 @@
           "maxLength": 4100
         }
       }
+    },
+    "stepVisual": {
+      "description": "Optional compact diagram embedded inside a step card when structure, branching, layout, or cross-component interaction communicates faster than prose.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "stages"],
+          "properties": {
+            "kind": { "const": "pipeline" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "stages": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["label"],
+                "properties": {
+                  "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+                  "detail": { "type": "string", "minLength": 1, "maxLength": 160 },
+                  "edgeLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+                  "highlight": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "condition", "cases"],
+          "properties": {
+            "kind": { "const": "branches" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "condition": { "type": "string", "minLength": 1, "maxLength": 160 },
+            "cases": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 5,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["when", "outcome"],
+                "properties": {
+                  "when": { "type": "string", "minLength": 1, "maxLength": 120 },
+                  "outcome": { "type": "string", "minLength": 1, "maxLength": 200 },
+                  "tone": { "enum": ["normal", "ok", "warn", "error"] },
+                  "highlight": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "blocks"],
+          "properties": {
+            "kind": { "const": "layout" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "direction": { "enum": ["horizontal", "vertical"] },
+            "blocks": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["label"],
+                "properties": {
+                  "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+                  "detail": { "type": "string", "minLength": 1, "maxLength": 160 },
+                  "weight": { "type": "integer", "minimum": 1, "maximum": 12 },
+                  "highlight": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "actors", "messages"],
+          "properties": {
+            "kind": { "const": "sequence" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "actors": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 3,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+            },
+            "messages": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["from", "to", "label"],
+                "properties": {
+                  "from": { "type": "string", "minLength": 1, "maxLength": 60 },
+                  "to": { "type": "string", "minLength": 1, "maxLength": 60 },
+                  "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+                  "kind": { "enum": ["call", "reply", "async"] },
+                  "highlight": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "hunk": {
       "type": "object",

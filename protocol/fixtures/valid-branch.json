@@ -72,6 +72,24 @@
       "path": "src/auth.rs",
       "title": "Reject tokens past their skew window",
       "transition": "Called by auth_middleware at src/middleware.rs:42 before dispatching the request to route handlers.",
+      "visual": {
+        "kind": "branches",
+        "title": "Token expiry decision",
+        "condition": "Compare token.exp + 30s skew against now",
+        "cases": [
+          {
+            "when": "now <= exp + 30s",
+            "outcome": "Forward active session to route handler",
+            "tone": "ok"
+          },
+          {
+            "when": "now > exp + 30s",
+            "outcome": "Return typed AuthError::Expired immediately",
+            "tone": "error",
+            "highlight": true
+          }
+        ]
+      },
       "explanation": "Rejecting tokens here guarantees downstream handlers always observe an active session.",
       "changeKind": "add",
       "anchor": {

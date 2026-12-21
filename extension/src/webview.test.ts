@@ -442,6 +442,7 @@ describe("html", () => {
       "kind",
       "step-title",
       "path",
+      "step-visual",
       "explanation",
       "diff",
       "flow-after",
@@ -465,6 +466,10 @@ describe("html", () => {
     expect(page).toContain("配置 Agent 集成");
     expect(page).toContain("流程图");
     expect(page).toContain("整体架构与流程");
+    expect(page).toContain("流水线");
+    expect(page).toContain("分支决策");
+    expect(page).toContain("结构布局");
+    expect(page).toContain("交互时序");
     expect(page).toContain('"stepCounter":"第 {0} 步，共 {1} 步"');
   });
 

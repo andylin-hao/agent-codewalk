@@ -1,15 +1,23 @@
 import type {
   AgentKind,
+  BranchCase,
   BranchCommit,
   BranchScope,
+  BranchTone,
   ChangeHunk,
   ChangeKind,
   CodeAnchor,
   DiagramEdge,
   DiagramNode,
   ExcludedChange,
+  LayoutBlock,
+  LayoutDirection,
   OverviewDiagram,
+  PipelineStage,
+  SequenceMessage,
+  SequenceMessageKind,
   StepRole,
+  StepVisual,
   Walkthrough,
   WalkthroughOverview,
   WalkthroughStep,
@@ -298,6 +306,7 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
       "path",
       "title",
       "transition",
+      "visual",
       "explanation",
       "changeKind",
       "anchor",
@@ -327,6 +336,8 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
     object.transition === undefined
       ? undefined
       : boundedString(object.transition, `${field}.transition`, 500);
+  const visual =
+    object.visual === undefined ? undefined : parseStepVisual(object.visual, `${field}.visual`);
   const previousText =
     object.previousText === undefined
       ? undefined
@@ -354,6 +365,7 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
     ...(path === undefined ? {} : { path }),
     title: boundedString(object.title, `${field}.title`, 200),
     ...(transition === undefined ? {} : { transition }),
+    ...(visual === undefined ? {} : { visual }),
     explanation: boundedString(object.explanation, `${field}.explanation`, 10_000),
     changeKind,
     ...(anchor === undefined ? {} : { anchor }),
@@ -361,6 +373,166 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
     targetAvailable,
     ...(previousText === undefined ? {} : { previousText }),
   };
+}
+
+function parseStepVisual(value: unknown, field: string): StepVisual {
+  const object = record(value, field);
+  const kind = enumeration(
+    object.kind,
+    ["pipeline", "branches", "layout", "sequence"] as const,
+    `${field}.kind`,
+  );
+  const title =
+    object.title === undefined ? undefined : boundedString(object.title, `${field}.title`, 120);
+  switch (kind) {
+    case "pipeline": {
+      exactKeys(object, ["kind", "title", "stages"], field);
+      const rawStages = boundedArray(object.stages, `${field}.stages`, 3, 6);
+      const stages: PipelineStage[] = rawStages.map((entry, index) => {
+        const itemField = `${field}.stages[${String(index)}]`;
+        const item = record(entry, itemField);
+        exactKeys(item, ["label", "detail", "edgeLabel", "highlight"], itemField);
+        return {
+          label: boundedString(item.label, `${itemField}.label`, 80),
+          ...(item.detail === undefined
+            ? {}
+            : { detail: boundedString(item.detail, `${itemField}.detail`, 160) }),
+          ...(item.edgeLabel === undefined
+            ? {}
+            : { edgeLabel: boundedString(item.edgeLabel, `${itemField}.edgeLabel`, 40) }),
+          ...(item.highlight === undefined
+            ? {}
+            : { highlight: boolean(item.highlight, `${itemField}.highlight`) }),
+        };
+      });
+      return { kind, ...(title === undefined ? {} : { title }), stages };
+    }
+    case "branches": {
+      exactKeys(object, ["kind", "title", "condition", "cases"], field);
+      const condition = boundedString(object.condition, `${field}.condition`, 160);
+      const rawCases = boundedArray(object.cases, `${field}.cases`, 2, 5);
+      const cases: BranchCase[] = rawCases.map((entry, index) => {
+        const itemField = `${field}.cases[${String(index)}]`;
+        const item = record(entry, itemField);
+        exactKeys(item, ["when", "outcome", "tone", "highlight"], itemField);
+        return {
+          when: boundedString(item.when, `${itemField}.when`, 120),
+          outcome: boundedString(item.outcome, `${itemField}.outcome`, 200),
+          ...(item.tone === undefined
+            ? {}
+            : {
+                tone: enumeration(
+                  item.tone,
+                  ["normal", "ok", "warn", "error"] as const,
+                  `${itemField}.tone`,
+                ) satisfies BranchTone,
+              }),
+          ...(item.highlight === undefined
+            ? {}
+            : { highlight: boolean(item.highlight, `${itemField}.highlight`) }),
+        };
+      });
+      return { kind, ...(title === undefined ? {} : { title }), condition, cases };
+    }
+    case "layout": {
+      exactKeys(object, ["kind", "title", "direction", "blocks"], field);
+      const direction =
+        object.direction === undefined
+          ? undefined
+          : (enumeration(
+              object.direction,
+              ["horizontal", "vertical"] as const,
+              `${field}.direction`,
+            ) satisfies LayoutDirection);
+      const rawBlocks = boundedArray(object.blocks, `${field}.blocks`, 2, 8);
+      const blocks: LayoutBlock[] = rawBlocks.map((entry, index) => {
+        const itemField = `${field}.blocks[${String(index)}]`;
+        const item = record(entry, itemField);
+        exactKeys(item, ["label", "detail", "weight", "highlight"], itemField);
+        return {
+          label: boundedString(item.label, `${itemField}.label`, 80),
+          ...(item.detail === undefined
+            ? {}
+            : { detail: boundedString(item.detail, `${itemField}.detail`, 160) }),
+          ...(item.weight === undefined
+            ? {}
+            : { weight: rangeInteger(item.weight, `${itemField}.weight`, 1, 12) }),
+          ...(item.highlight === undefined
+            ? {}
+            : { highlight: boolean(item.highlight, `${itemField}.highlight`) }),
+        };
+      });
+      return {
+        kind,
+        ...(title === undefined ? {} : { title }),
+        ...(direction === undefined ? {} : { direction }),
+        blocks,
+      };
+    }
+    case "sequence": {
+      exactKeys(object, ["kind", "title", "actors", "messages"], field);
+      const rawActors = boundedArray(object.actors, `${field}.actors`, 2, 3);
+      const actorSet = new Set<string>();
+      const actors = rawActors.map((entry, index) => {
+        const actor = boundedString(entry, `${field}.actors[${String(index)}]`, 60);
+        if (actorSet.has(actor)) {
+          fail(`${field}.actors contains duplicate actor: ${actor}`);
+        }
+        actorSet.add(actor);
+        return actor;
+      });
+      const rawMessages = boundedArray(object.messages, `${field}.messages`, 2, 6);
+      const messages: SequenceMessage[] = rawMessages.map((entry, index) => {
+        const itemField = `${field}.messages[${String(index)}]`;
+        const item = record(entry, itemField);
+        exactKeys(item, ["from", "to", "label", "kind", "highlight"], itemField);
+        const from = boundedString(item.from, `${itemField}.from`, 60);
+        const to = boundedString(item.to, `${itemField}.to`, 60);
+        if (!actorSet.has(from)) {
+          fail(`${itemField}.from references unknown actor: ${from}`);
+        }
+        if (!actorSet.has(to)) {
+          fail(`${itemField}.to references unknown actor: ${to}`);
+        }
+        if (from === to) {
+          fail(`${itemField} cannot connect actor ${from} to itself`);
+        }
+        return {
+          from,
+          to,
+          label: boundedString(item.label, `${itemField}.label`, 100),
+          ...(item.kind === undefined
+            ? {}
+            : {
+                kind: enumeration(
+                  item.kind,
+                  ["call", "reply", "async"] as const,
+                  `${itemField}.kind`,
+                ) satisfies SequenceMessageKind,
+              }),
+          ...(item.highlight === undefined
+            ? {}
+            : { highlight: boolean(item.highlight, `${itemField}.highlight`) }),
+        };
+      });
+      return { kind, ...(title === undefined ? {} : { title }), actors, messages };
+    }
+  }
+}
+
+function boundedArray(value: unknown, field: string, min: number, max: number): unknown[] {
+  const items = array(value, field);
+  if (items.length < min || items.length > max) {
+    fail(`${field} must contain between ${String(min)} and ${String(max)} items`);
+  }
+  return items;
+}
+
+function rangeInteger(value: unknown, field: string, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    fail(`${field} must be an integer between ${String(min)} and ${String(max)}`);
+  }
+  return value;
 }
 
 function parseAnchor(value: unknown, field: string): CodeAnchor {

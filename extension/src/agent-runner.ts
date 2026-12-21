@@ -235,6 +235,17 @@ const CHINESE_NARRATIVE_CONTINUITY_RULES = [
   "     * `overview.diagram` 自上而下的节点顺序必须与顶层主线步骤保持一致。",
 ].join("\n");
 
+const CHINESE_STEP_VISUAL_RULES = [
+  "   - **步骤内按需配图 `visual`（重质不重量，严禁“该写文字时硬画图”）**：",
+  "     * 可选为真正复杂的关键机制步骤配置结构化 `visual`（整篇通常只给 **20%~40% 的核心步骤** 配图，如 10 步里 2~4 步，其余步骤直接省略）：",
+  "       1. `pipeline`（3~6 个 `stages`，可标 `highlight: true` 指明当前代码所在阶段）：适合多阶段流水线或数据变换链。",
+  "       2. `branches`（`condition` + 2~5 条 `cases`，带 `when`/`outcome`/`tone`）：适合多条件分流、状态转移或降级/fallback 路由。",
+  "       3. `layout`（2~8 个 `blocks`，可选 `direction`/`weight`/`highlight`）：适合 `slab`/内存块/KV cache/张量切分、数据结构或协议分层布局。",
+  "       4. `sequence`（2~3 个 `actors` + 2~6 条 `messages`）：适合跨组件调用、锁同步或异步回调握手。",
+  "     * **以下场景严禁画图，必须只用简洁文字**：解释“为什么这样设计 / 权衡取舍 / 风险”、简单的单条件 guard/参数校验/错误透传/胶水接线、仅把几行顺序代码抄进方框的水图、或与 Overview 大图重复的内容。",
+  "     * **图文互补**：凡是附带了 `visual` 的步骤，`explanation` 压缩为 **1~2 句精炼文字**，只交代图里看不出的设计意图、关键不变量或边界条件，严禁把图里每个节点逐字复述一遍。",
+].join("\n");
+
 const ENGLISH_NARRATIVE_CONTINUITY_RULES = [
   "   - **Entry-first, caller-before-callee narrative (critical)**:",
   "     * **Follow the real execution chain**: order steps strictly from trigger/entry -> caller call-site -> core callee -> internal helper/algorithm -> state handoff/consumer. The companion preserves your published narrative order in flow mode.",
@@ -242,6 +253,17 @@ const ENGLISH_NARRATIVE_CONTINUITY_RULES = [
   "     * **Anchor the spine and drill down**: when a stage has a real dispatcher or entry function, prefer anchoring the parent step directly to that spine function and hanging its callees beneath it via `parentId`; use a path-less conceptual chapter (`role: \"chapter\"`) only when a stage spans multiple files without one spine, and start that chapter with the trigger/caller block.",
   "     * **Provide `transition` on every step (1 crisp sentence, <= 160 chars)**: state exactly how control or data arrives here from the previous step or caller (include clickable `path/to/file:line` caller citations when relevant); on step 1, state what triggers the entry point.",
   "     * Keep `overview.diagram` top-to-bottom order aligned with your top-level narrative order.",
+].join("\n");
+
+const ENGLISH_STEP_VISUAL_RULES = [
+  "   - **Selective in-step `visual` diagrams (draw only when a visual beats prose)**:",
+  "     * Optionally attach a structured `visual` only to the 20-40% of core steps whose internal flow, branching, memory layout, or cross-component interaction is genuinely clearer as a graphic (omit `visual` on all other steps):",
+  "       1. `pipeline` (3-6 `stages`, optional `highlight: true` marking the current step): multi-stage data or processing pipelines.",
+  "       2. `branches` (`condition` + 2-5 `cases` with `when`/`outcome`/`tone`): multi-way dispatch, fallback routing, or state branching.",
+  "       3. `layout` (2-8 `blocks` with optional `direction`/`weight`/`highlight`): memory/slab/KV-cache/tensor layouts, framing, or layered structures.",
+  "       4. `sequence` (2-3 `actors`, 2-6 `messages`): cross-component calls, concurrency handshakes, or async callbacks.",
+  "     * **NEVER draw a visual** for explaining *why*/trade-offs/risks, simple single-check guards, config/wiring glue, literal restatements of 3 sequential lines, or anything already shown in `overview.diagram`.",
+  "     * **No prose duplication**: whenever a step includes `visual`, keep `explanation` to 1-2 crisp sentences covering only the *why*, invariants, or edge cases not visible in the graphic.",
 ].join("\n");
 
 const CHINESE_TECHNICAL_STYLE_RULES = [
@@ -289,6 +311,7 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
       "     * `takeaways`：2~4 条精炼的一句话 Review 关注点或关键不变量。",
       "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context），讲清：做了什么、为什么这样设计、与主线逻辑的映射关系、交给下一步什么。",
       CHINESE_NARRATIVE_CONTINUITY_RULES,
+      CHINESE_STEP_VISUAL_RULES,
       "   - **纯核心脉络模式**：跳过机械 import、锁文件、格式化、重复样板等低信息量 hunk，companion 会自动把其余改动列到折叠清单里。",
       "   - **效率要求**：并行只读核心改动文件并定向 `grep` 追踪调用方，跳过无关文件，理清完整调用链后尽快调用 `publish_branch_walkthrough` 发布。",
       `   - 视角要求：${styleGuide}`,
@@ -311,6 +334,7 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
     "     * `takeaways`: 2-4 crisp one-line invariants or review hotspots.",
     "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-4 focused core code steps under each (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context) explaining what changed, why, how it maps to the overall design, and what depends on it.",
     ENGLISH_NARRATIVE_CONTINUITY_RULES,
+    ENGLISH_STEP_VISUAL_RULES,
     "   - Pure core-narrative mode: skip boilerplate imports, formatting, lockfiles, and mechanical glue; the companion lists remaining hunks separately automatically.",
     "   - Stay fast: read key changed files in parallel and run targeted caller searches, skip unrelated files, and call `publish_branch_walkthrough` once the call chain is clear.",
     `   - Style focus: ${styleGuide}`,
@@ -339,6 +363,7 @@ export function buildTopicExplanationPrompt(options: TopicPromptOptions): string
       "     * `takeaways`：2~4 条精炼的一句话关键不变量、状态边界或阅读要点。",
       "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context，并用 `flowAfter` 标明同级执行依赖），讲清：这段代码在流程中做什么、为什么这样设计、与本章总体逻辑的映射关系、如何流转到下一步。",
       CHINESE_NARRATIVE_CONTINUITY_RULES,
+      CHINESE_STEP_VISUAL_RULES,
       "   - 所有代码块步骤必须指向仓库中真实存在的精确行号，聚焦最核心的 6~15 个代码块，跳过无关样板与琐碎工具函数。",
       CHINESE_TECHNICAL_STYLE_RULES,
       "4. 发布成功后用一句话简短确认即可。",
@@ -361,6 +386,7 @@ export function buildTopicExplanationPrompt(options: TopicPromptOptions): string
     "     * `takeaways`: 2-4 crisp one-line invariants, boundaries, or key mental-model points.",
     "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-4 focused core code steps under each (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context and use `flowAfter` for sibling flow dependencies) explaining what the block does, why it is designed that way, how it maps to the overall flow, and what runs next.",
     ENGLISH_NARRATIVE_CONTINUITY_RULES,
+    ENGLISH_STEP_VISUAL_RULES,
     "   - Every anchored step must point to real current line ranges; focus on the 6-15 core blocks that carry the mechanism.",
     "   - Write clear, concise English.",
     "4. Once published, reply with a one-sentence confirmation.",

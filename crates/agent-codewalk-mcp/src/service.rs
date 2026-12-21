@@ -19,8 +19,9 @@ use crate::{
         BeginTaskRequest, BeginTaskResult, BranchDiffInspection, ChangeHunk, ChangeKind,
         CodeAnchor, HunkDetail, InspectBranchDiffRequest, OverviewDiagram,
         PublishBranchWalkthroughRequest, PublishExplanationRequest, PublishWalkthroughRequest,
-        PublishWalkthroughResult, ResolvedStep, StepInput, StepRole, TaskStatusResult, Walkthrough,
-        WalkthroughAgent, WalkthroughKind, WalkthroughOverview, WalkthroughStep, WalkthroughTask,
+        PublishWalkthroughResult, ResolvedStep, StepInput, StepRole, StepVisual, TaskStatusResult,
+        Walkthrough, WalkthroughAgent, WalkthroughKind, WalkthroughOverview, WalkthroughStep,
+        WalkthroughTask,
     },
     storage::Storage,
 };
@@ -486,6 +487,7 @@ impl CodeWalkService {
             path: Some(normalized_path),
             title: step.input.title,
             transition: step.input.transition,
+            visual: step.input.visual,
             explanation: step.input.explanation,
             change_kind: ChangeKind::Context,
             anchor: Some(anchor),
@@ -543,6 +545,7 @@ impl CodeWalkService {
             path: Some(normalized_path),
             title: step.input.title,
             transition: step.input.transition,
+            visual: step.input.visual,
             explanation: step.input.explanation,
             change_kind,
             anchor: Some(anchor),
@@ -581,6 +584,7 @@ fn conceptual_step(step: ResolvedStep) -> WalkthroughStep {
         path: None,
         title: step.input.title,
         transition: step.input.transition,
+        visual: step.input.visual,
         explanation: step.input.explanation,
         change_kind: ChangeKind::Context,
         anchor: None,
@@ -663,6 +667,9 @@ fn validate_common<'a>(
         validate_bounded("step.title", &step.title, MAX_TITLE_CHARACTERS)?;
         if let Some(transition) = &step.transition {
             validate_bounded("step.transition", transition, MAX_TRANSITION_CHARACTERS)?;
+        }
+        if let Some(visual) = &step.visual {
+            validate_step_visual(visual)?;
         }
         validate_bounded(
             "step.explanation",
@@ -792,6 +799,143 @@ fn validate_diagram(diagram: &OverviewDiagram, step_ids: &BTreeSet<&str>) -> Res
                 MAX_DIAGRAM_EDGE_LABEL_CHARACTERS,
             )?;
         }
+    }
+    Ok(())
+}
+
+fn validate_step_visual(visual: &StepVisual) -> Result<()> {
+    match visual {
+        StepVisual::Pipeline { title, stages } => {
+            validate_visual_title(title.as_deref())?;
+            validate_pipeline_visual(stages)
+        }
+        StepVisual::Branches {
+            title,
+            condition,
+            cases,
+        } => {
+            validate_visual_title(title.as_deref())?;
+            validate_branches_visual(condition, cases)
+        }
+        StepVisual::Layout { title, blocks, .. } => {
+            validate_visual_title(title.as_deref())?;
+            validate_layout_visual(blocks)
+        }
+        StepVisual::Sequence {
+            title,
+            actors,
+            messages,
+        } => {
+            validate_visual_title(title.as_deref())?;
+            validate_sequence_visual(actors, messages)
+        }
+    }
+}
+
+fn validate_visual_title(title: Option<&str>) -> Result<()> {
+    if let Some(value) = title {
+        validate_bounded("step.visual.title", value, 120)?;
+    }
+    Ok(())
+}
+
+fn validate_pipeline_visual(stages: &[crate::model::PipelineStage]) -> Result<()> {
+    if !(3..=6).contains(&stages.len()) {
+        return Err(CodeWalkError::InvalidRequest(
+            "step.visual.stages must contain between 3 and 6 items".to_owned(),
+        ));
+    }
+    for stage in stages {
+        validate_bounded("step.visual.stages.label", &stage.label, 80)?;
+        if let Some(detail) = &stage.detail {
+            validate_bounded("step.visual.stages.detail", detail, 160)?;
+        }
+        if let Some(edge_label) = &stage.edge_label {
+            validate_bounded("step.visual.stages.edgeLabel", edge_label, 40)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_branches_visual(condition: &str, cases: &[crate::model::BranchCase]) -> Result<()> {
+    validate_bounded("step.visual.condition", condition, 160)?;
+    if !(2..=5).contains(&cases.len()) {
+        return Err(CodeWalkError::InvalidRequest(
+            "step.visual.cases must contain between 2 and 5 items".to_owned(),
+        ));
+    }
+    for case in cases {
+        validate_bounded("step.visual.cases.when", &case.when, 120)?;
+        validate_bounded("step.visual.cases.outcome", &case.outcome, 200)?;
+    }
+    Ok(())
+}
+
+fn validate_layout_visual(blocks: &[crate::model::LayoutBlock]) -> Result<()> {
+    if !(2..=8).contains(&blocks.len()) {
+        return Err(CodeWalkError::InvalidRequest(
+            "step.visual.blocks must contain between 2 and 8 items".to_owned(),
+        ));
+    }
+    for block in blocks {
+        validate_bounded("step.visual.blocks.label", &block.label, 80)?;
+        if let Some(detail) = &block.detail {
+            validate_bounded("step.visual.blocks.detail", detail, 160)?;
+        }
+        if let Some(weight) = block.weight
+            && !(1..=12).contains(&weight)
+        {
+            return Err(CodeWalkError::InvalidRequest(
+                "step.visual.blocks.weight must be between 1 and 12".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_sequence_visual(
+    actors: &[String],
+    messages: &[crate::model::SequenceMessage],
+) -> Result<()> {
+    if !(2..=3).contains(&actors.len()) {
+        return Err(CodeWalkError::InvalidRequest(
+            "step.visual.actors must contain between 2 and 3 items".to_owned(),
+        ));
+    }
+    let mut actor_set = BTreeSet::new();
+    for actor in actors {
+        validate_bounded("step.visual.actors", actor, 60)?;
+        if !actor_set.insert(actor.as_str()) {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "step.visual.actors contains duplicate actor: {actor}"
+            )));
+        }
+    }
+    if !(2..=6).contains(&messages.len()) {
+        return Err(CodeWalkError::InvalidRequest(
+            "step.visual.messages must contain between 2 and 6 items".to_owned(),
+        ));
+    }
+    for message in messages {
+        if !actor_set.contains(message.from.as_str()) {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "step.visual.messages.from references unknown actor: {}",
+                message.from
+            )));
+        }
+        if !actor_set.contains(message.to.as_str()) {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "step.visual.messages.to references unknown actor: {}",
+                message.to
+            )));
+        }
+        if message.from == message.to {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "step.visual.messages cannot connect actor {} to itself",
+                message.from
+            )));
+        }
+        validate_bounded("step.visual.messages.label", &message.label, 100)?;
     }
     Ok(())
 }
@@ -1328,8 +1472,9 @@ mod tests {
         validate_overview,
     };
     use crate::model::{
-        ChangeHunk, ChangeKind, CodeAnchor, DiagramEdge, DiagramNode, HunkDetail, OverviewDiagram,
-        ResolvedStep, StepInput, StepRole, WalkthroughOverview, WalkthroughStep,
+        BranchCase, ChangeHunk, ChangeKind, CodeAnchor, DiagramEdge, DiagramNode, HunkDetail,
+        LayoutBlock, OverviewDiagram, PipelineStage, ResolvedStep, SequenceMessage, StepInput,
+        StepRole, StepVisual, WalkthroughOverview, WalkthroughStep,
     };
     use std::collections::BTreeSet;
 
@@ -1342,6 +1487,7 @@ mod tests {
             path: Some(format!("{id}.rs")),
             title: id.to_owned(),
             transition: None,
+            visual: None,
             explanation: id.to_owned(),
             change_kind: ChangeKind::Modify,
             anchor: Some(CodeAnchor {
@@ -1381,6 +1527,7 @@ mod tests {
             end_line: Some(end_line),
             title: id.to_owned(),
             transition: None,
+            visual: None,
             explanation: id.to_owned(),
             role: None,
             flow_after: Vec::new(),
@@ -1423,6 +1570,7 @@ mod tests {
             end_line: None,
             title: id.to_owned(),
             transition: None,
+            visual: None,
             explanation: id.to_owned(),
             role: Some(StepRole::Chapter),
             flow_after: Vec::new(),
@@ -1728,6 +1876,101 @@ mod tests {
         let mut valid = input("one", "src/lib.rs", 1, 1);
         valid.transition = Some("Called by src/main.rs:12 on startup.".to_owned());
         assert!(validate_common("Title", "Summary", None, &[valid]).is_ok());
+    }
+
+    #[test]
+    fn validates_step_visual_minimums_bounds_and_actor_references() {
+        let mut short_pipeline = input("p", "src/lib.rs", 1, 1);
+        short_pipeline.visual = Some(StepVisual::Pipeline {
+            title: None,
+            stages: vec![
+                PipelineStage {
+                    label: "A".to_owned(),
+                    detail: None,
+                    edge_label: None,
+                    highlight: None,
+                },
+                PipelineStage {
+                    label: "B".to_owned(),
+                    detail: None,
+                    edge_label: None,
+                    highlight: None,
+                },
+            ],
+        });
+        assert!(validate_common("T", "S", None, &[short_pipeline]).is_err());
+
+        let mut valid_pipeline = input("p", "src/lib.rs", 1, 1);
+        valid_pipeline.visual = Some(StepVisual::Pipeline {
+            title: Some("Allocation pipeline".to_owned()),
+            stages: ["Estimate", "Plan", "Commit"]
+                .into_iter()
+                .map(|label| PipelineStage {
+                    label: label.to_owned(),
+                    detail: Some("step".to_owned()),
+                    edge_label: Some("feeds".to_owned()),
+                    highlight: Some(label == "Plan"),
+                })
+                .collect(),
+        });
+        assert!(validate_common("T", "S", None, &[valid_pipeline]).is_ok());
+
+        let mut bad_branches = input("b", "src/lib.rs", 1, 1);
+        bad_branches.visual = Some(StepVisual::Branches {
+            title: None,
+            condition: "enough?".to_owned(),
+            cases: vec![BranchCase {
+                when: "yes".to_owned(),
+                outcome: "alloc".to_owned(),
+                tone: None,
+                highlight: None,
+            }],
+        });
+        assert!(validate_common("T", "S", None, &[bad_branches]).is_err());
+
+        let mut bad_layout = input("l", "src/lib.rs", 1, 1);
+        bad_layout.visual = Some(StepVisual::Layout {
+            title: None,
+            direction: None,
+            blocks: vec![
+                LayoutBlock {
+                    label: "A".to_owned(),
+                    detail: None,
+                    weight: Some(0),
+                    highlight: None,
+                },
+                LayoutBlock {
+                    label: "B".to_owned(),
+                    detail: None,
+                    weight: Some(1),
+                    highlight: None,
+                },
+            ],
+        });
+        assert!(validate_common("T", "S", None, &[bad_layout]).is_err());
+
+        let mut bad_seq = input("s", "src/lib.rs", 1, 1);
+        bad_seq.visual = Some(StepVisual::Sequence {
+            title: None,
+            actors: vec!["A".to_owned(), "B".to_owned()],
+            messages: vec![
+                SequenceMessage {
+                    from: "A".to_owned(),
+                    to: "A".to_owned(),
+                    label: "self".to_owned(),
+                    kind: None,
+                    highlight: None,
+                },
+                SequenceMessage {
+                    from: "A".to_owned(),
+                    to: "B".to_owned(),
+                    label: "call".to_owned(),
+                    kind: None,
+                    highlight: None,
+                },
+            ],
+        });
+        assert!(validate_common("T", "S", None, &[bad_seq]).is_err());
     }
 
     #[test]

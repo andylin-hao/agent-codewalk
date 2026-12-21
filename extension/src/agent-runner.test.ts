@@ -313,6 +313,8 @@ describe("prompt builders", () => {
       expect(zh).toContain("严禁机翻腔");
       expect(zh).toContain("无孤儿被调函数");
       expect(zh).toContain("transition");
+      expect(zh).toContain("20%~40%");
+      expect(zh).toContain("pipeline");
 
       const en = buildBranchWalkthroughPrompt({
         includeWorkingTree: false,
@@ -324,6 +326,7 @@ describe("prompt builders", () => {
       expect(en).toContain("auto-detect");
       expect(en).toContain("No orphan callees");
       expect(en).toContain("transition");
+      expect(en).toContain("20-40%");
     }
   });
 
@@ -339,6 +342,7 @@ describe("prompt builders", () => {
     expect(zh).toContain("严禁机翻腔");
     expect(zh).toContain("slab");
     expect(zh).toContain("transition");
+    expect(zh).toContain("layout");
 
     const en = buildTopicExplanationPrompt({
       topic: "Explain the scheduler pipeline end to end",
@@ -350,6 +354,7 @@ describe("prompt builders", () => {
     expect(en).toContain("Explain the scheduler pipeline end to end");
     expect(en).toContain("diagram");
     expect(en).toContain("No orphan callees");
+    expect(en).toContain("sequence");
   });
 
   it("assembles compact Q&A context with overview, breadcrumbs, code, diff, and history", () => {

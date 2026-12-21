@@ -10,6 +10,7 @@ import type {
   ChangeHunk,
   ChangeKind,
   StepRole,
+  StepVisual,
   Walkthrough,
   WalkthroughKind,
   WalkthroughOverview,
@@ -24,6 +25,7 @@ export interface StepOptions {
   readonly text?: string;
   readonly title?: string;
   readonly transition?: string;
+  readonly visual?: StepVisual;
   readonly explanation?: string;
   readonly role?: StepRole;
   readonly changeKind?: ChangeKind;
@@ -68,6 +70,7 @@ export function buildStep(options: StepOptions): WalkthroughStep {
     ...(options.path === undefined ? {} : { path: options.path }),
     title: options.title ?? `Step ${options.id}`,
     ...(options.transition === undefined ? {} : { transition: options.transition }),
+    ...(options.visual === undefined ? {} : { visual: options.visual }),
     explanation: options.explanation ?? `Explanation for ${options.id}.`,
     depth: options.depth ?? 0,
     ...(options.role === undefined ? {} : { role: options.role }),

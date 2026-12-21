@@ -44,6 +44,64 @@ export type StepRole =
   | "test"
   | "context";
 
+export type BranchTone = "normal" | "ok" | "warn" | "error";
+export type LayoutDirection = "horizontal" | "vertical";
+export type SequenceMessageKind = "call" | "reply" | "async";
+
+export interface PipelineStage {
+  readonly label: string;
+  readonly detail?: string;
+  readonly edgeLabel?: string;
+  readonly highlight?: boolean;
+}
+
+export interface BranchCase {
+  readonly when: string;
+  readonly outcome: string;
+  readonly tone?: BranchTone;
+  readonly highlight?: boolean;
+}
+
+export interface LayoutBlock {
+  readonly label: string;
+  readonly detail?: string;
+  readonly weight?: number;
+  readonly highlight?: boolean;
+}
+
+export interface SequenceMessage {
+  readonly from: string;
+  readonly to: string;
+  readonly label: string;
+  readonly kind?: SequenceMessageKind;
+  readonly highlight?: boolean;
+}
+
+export type StepVisual =
+  | {
+      readonly kind: "pipeline";
+      readonly title?: string;
+      readonly stages: readonly PipelineStage[];
+    }
+  | {
+      readonly kind: "branches";
+      readonly title?: string;
+      readonly condition: string;
+      readonly cases: readonly BranchCase[];
+    }
+  | {
+      readonly kind: "layout";
+      readonly title?: string;
+      readonly direction?: LayoutDirection;
+      readonly blocks: readonly LayoutBlock[];
+    }
+  | {
+      readonly kind: "sequence";
+      readonly title?: string;
+      readonly actors: readonly string[];
+      readonly messages: readonly SequenceMessage[];
+    };
+
 /**
  * How the step list is presented.
  *
@@ -118,6 +176,8 @@ export interface WalkthroughStep {
   readonly title: string;
   /** One-sentence bridge explaining how control or data arrives here from the previous step or caller. */
   readonly transition?: string;
+  /** Optional compact visual diagram illustrating structure, flow, layout, or sequence for this step. */
+  readonly visual?: StepVisual;
   readonly explanation: string;
   readonly changeKind: ChangeKind;
   /** Code anchor. Absent on conceptual chapter steps. */

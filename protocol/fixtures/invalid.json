@@ -411,6 +411,45 @@
       "set": {
         "steps.0.transition": ""
       }
+    },
+    {
+      "name": "unknown-visual-kind",
+      "layer": "deserialization",
+      "expect": "unsupported value",
+      "set": {
+        "steps.0.visual": {
+          "kind": "pie"
+        }
+      }
+    },
+    {
+      "name": "pipeline-visual-too-short",
+      "layer": "schema",
+      "expect": "between 3 and 6",
+      "set": {
+        "steps.0.visual": {
+          "kind": "pipeline",
+          "stages": [
+            { "label": "Check" },
+            { "label": "Return" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sequence-visual-unknown-actor",
+      "layer": "semantics",
+      "expect": "unknown actor",
+      "set": {
+        "steps.0.visual": {
+          "kind": "sequence",
+          "actors": ["Scheduler", "SlabPool"],
+          "messages": [
+            { "from": "Scheduler", "to": "Missing", "label": "alloc" },
+            { "from": "SlabPool", "to": "Scheduler", "label": "ok" }
+          ]
+        }
+      }
     }
   ]
 }

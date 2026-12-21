@@ -78,6 +78,8 @@ export interface Messages {
   readonly entryBridgeLabel: string;
   readonly fromPreviousLabel: string;
   readonly upNextLabel: string;
+  readonly visualCurrent: string;
+  readonly visualKinds: Readonly<Record<"pipeline" | "branches" | "layout" | "sequence", string>>;
   readonly staleNotice: string;
   readonly relocatedNotice: string;
   readonly degradedNotice: string;
@@ -210,6 +212,13 @@ const english: Messages = {
   entryBridgeLabel: "Trigger",
   fromPreviousLabel: "From",
   upNextLabel: "Next →",
+  visualCurrent: "Current",
+  visualKinds: {
+    pipeline: "Pipeline",
+    branches: "Branches",
+    layout: "Layout",
+    sequence: "Sequence",
+  },
   staleNotice: "This block moved or changed since publication, so nothing is highlighted.",
   relocatedNotice: "The block moved. Agent CodeWalk found exactly one match and highlighted it.",
   degradedNotice:
@@ -365,6 +374,13 @@ const simplifiedChinese: Messages = {
   entryBridgeLabel: "入口",
   fromPreviousLabel: "承接自",
   upNextLabel: "下一步 →",
+  visualCurrent: "当前",
+  visualKinds: {
+    pipeline: "流水线",
+    branches: "分支决策",
+    layout: "结构布局",
+    sequence: "交互时序",
+  },
   staleNotice: "该代码块在发布后移动或改变，因此没有高亮任何位置。",
   relocatedNotice: "代码块已移动。Agent CodeWalk 找到唯一匹配并高亮了它。",
   degradedNotice: "发布时没有完整的 baseline，范围可能包含更早的修改。",

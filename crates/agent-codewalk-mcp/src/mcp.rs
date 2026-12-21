@@ -373,6 +373,7 @@ fn steps_schema() -> Value {
                     "maxLength": 500,
                     "description": "One concise sentence explaining how execution or data flows from the previous step or caller into this block (include clickable path:line citations when referencing a caller)."
                 },
+                "visual": step_visual_schema(),
                 "explanation": { "type": "string", "minLength": 1, "maxLength": 10000 },
                 "flowAfter": {
                     "type": "array",
@@ -381,6 +382,140 @@ fn steps_schema() -> Value {
                     "description": "Sibling steps that must be understood before this one. A predecessor must have the same parent."
                 },
                 "symbol": { "type": "string", "minLength": 1 }
+            }
+        }
+    })
+}
+
+fn step_visual_schema() -> Value {
+    json!({
+        "description": "Optional compact diagram for a genuinely complex step (typically 20-40% of core steps; omit whenever concise prose is clearer). Choose pipeline (3-6 stages), branches (2-5 cases), layout (2-8 blocks/layers), or sequence (2-3 actors, 2-6 messages). When present, keep explanation to 1-2 crisp sentences focused on why rather than repeating the diagram.",
+        "oneOf": [
+            pipeline_visual_schema(),
+            branches_visual_schema(),
+            layout_visual_schema(),
+            sequence_visual_schema()
+        ]
+    })
+}
+
+fn pipeline_visual_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "stages"],
+        "properties": {
+            "kind": { "const": "pipeline" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "stages": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 6,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["label"],
+                    "properties": {
+                        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+                        "detail": { "type": "string", "minLength": 1, "maxLength": 160 },
+                        "edgeLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+                        "highlight": { "type": "boolean" }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn branches_visual_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "condition", "cases"],
+        "properties": {
+            "kind": { "const": "branches" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "condition": { "type": "string", "minLength": 1, "maxLength": 160 },
+            "cases": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 5,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["when", "outcome"],
+                    "properties": {
+                        "when": { "type": "string", "minLength": 1, "maxLength": 120 },
+                        "outcome": { "type": "string", "minLength": 1, "maxLength": 200 },
+                        "tone": { "enum": ["normal", "ok", "warn", "error"] },
+                        "highlight": { "type": "boolean" }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn layout_visual_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "blocks"],
+        "properties": {
+            "kind": { "const": "layout" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "direction": { "enum": ["horizontal", "vertical"] },
+            "blocks": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 8,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["label"],
+                    "properties": {
+                        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+                        "detail": { "type": "string", "minLength": 1, "maxLength": 160 },
+                        "weight": { "type": "integer", "minimum": 1, "maximum": 12 },
+                        "highlight": { "type": "boolean" }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn sequence_visual_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "actors", "messages"],
+        "properties": {
+            "kind": { "const": "sequence" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "actors": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "uniqueItems": true,
+                "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+            },
+            "messages": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 6,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["from", "to", "label"],
+                    "properties": {
+                        "from": { "type": "string", "minLength": 1, "maxLength": 60 },
+                        "to": { "type": "string", "minLength": 1, "maxLength": 60 },
+                        "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+                        "kind": { "enum": ["call", "reply", "async"] },
+                        "highlight": { "type": "boolean" }
+                    }
+                }
             }
         }
     })
