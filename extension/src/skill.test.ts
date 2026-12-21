@@ -83,4 +83,9 @@ describe("the portable skill", () => {
     expect(skill).toContain("Write in the language the user is writing in");
     expect(skill).toContain("follow that language's own conventions");
   });
+
+  it("enforces entry-first caller-before-callee ordering and transition bridges", () => {
+    expect(skill).toContain("Entry-first, caller-before-callee narrative");
+    expect(skill).toContain("Bridge every step with `transition`");
+  });
 });

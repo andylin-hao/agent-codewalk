@@ -248,6 +248,12 @@
         },
         "path": { "type": "string", "minLength": 1 },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "transition": {
+          "description": "One concise sentence explaining how execution or data flows from the previous step or caller into this step.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
         "explanation": { "type": "string", "minLength": 1, "maxLength": 10000 },
         "changeKind": {
           "description": "context marks a block that did not change (or a conceptual chapter) needed to follow the walkthrough.",

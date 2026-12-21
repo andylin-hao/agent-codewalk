@@ -55,6 +55,7 @@ import type {
   StepBreadcrumb,
   StepGraph,
   StepGroup,
+  StepLink,
   StepSummary,
   UncoveredFileGroup,
   ViewState,
@@ -303,7 +304,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
   private resetExpansion(): void {
     const levels = vscode.workspace
       .getConfiguration("agentCodeWalk")
-      .get<number>("initialDepth", 1);
+      .get<number>("initialDepth", 2);
     this.expanded = expandedForDepth(this.steps(), Math.max(1, levels));
   }
 
@@ -942,6 +943,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const stale = staleCompanion(walkthrough?.companionVersion, VERSION);
     const step = this.currentStep();
     const steps = this.stepSummaries();
+    const prevStep = step === undefined ? undefined : this.previousLink(steps);
+    const nextStep = step === undefined ? undefined : this.nextLink(step, steps);
     const messages = messagesFor(effectiveLanguage());
     return {
       sessions: this.sessions.map(
@@ -977,6 +980,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
       panel: this.panel,
       mode: this.mode,
       ...(step === undefined ? {} : { step }),
+      ...(prevStep === undefined ? {} : { prevStep }),
+      ...(nextStep === undefined ? {} : { nextStep }),
       stepNumber: step === undefined ? 0 : this.index + 1,
       stepCount: this.order().length,
       breadcrumbs: step === undefined ? [] : this.breadcrumbsFor(step.id),
@@ -1112,6 +1117,9 @@ export class WalkthroughPlayer implements vscode.Disposable {
       const range = lineRange(document, resolved.startLine, resolved.endLine);
       const hover = new vscode.MarkdownString();
       hover.appendMarkdown(`**${escapeMarkdown(step.title)}**\n\n`);
+      if (step.transition !== undefined) {
+        hover.appendText(`${step.transition}\n\n`);
+      }
       hover.appendText(step.explanation);
       const changed =
         step.changeKind === "context"
@@ -1179,16 +1187,54 @@ export class WalkthroughPlayer implements vscode.Disposable {
   }
 
   private childrenOf(stepId: string): ChapterChildSummary[] {
-    return this.steps()
-      .filter((candidate) => candidate.parentId === stepId)
-      .map((child) => ({
-        id: child.id,
-        title: child.title,
-        ...(child.path === undefined ? {} : { path: child.path }),
-        ...(child.anchor === undefined ? {} : { startLine: child.anchor.startLine }),
-        ...(child.role === undefined ? {} : { role: child.role }),
-        changeKind: child.changeKind,
-      }));
+    const walkthrough = this.active?.walkthrough;
+    if (walkthrough === undefined) {
+      return [];
+    }
+    const orderedIds = this.mode === "file" ? walkthrough.fileOrder : walkthrough.flowOrder;
+    const byId = new Map(walkthrough.steps.map((candidate) => [candidate.id, candidate]));
+    return orderedIds.flatMap((id) => {
+      const child = byId.get(id);
+      if (child?.parentId !== stepId) {
+        return [];
+      }
+      return [
+        {
+          id: child.id,
+          title: child.title,
+          ...(child.path === undefined ? {} : { path: child.path }),
+          ...(child.anchor === undefined ? {} : { startLine: child.anchor.startLine }),
+          ...(child.role === undefined ? {} : { role: child.role }),
+          changeKind: child.changeKind,
+        },
+      ];
+    });
+  }
+
+  private previousLink(steps: readonly StepSummary[]): StepLink | undefined {
+    if (this.index <= 0) {
+      return undefined;
+    }
+    const previous = steps[this.index - 1];
+    return previous === undefined ? undefined : toStepLink(previous);
+  }
+
+  private nextLink(current: WalkthroughStep, steps: readonly StepSummary[]): StepLink | undefined {
+    if (!this.expanded.has(current.id) && this.hasChildren(current.id)) {
+      const firstChild = this.childrenOf(current.id)[0];
+      if (firstChild !== undefined) {
+        return {
+          id: firstChild.id,
+          title: firstChild.title,
+          ...(firstChild.path === undefined ? {} : { path: firstChild.path }),
+          ...(firstChild.startLine === undefined ? {} : { startLine: firstChild.startLine }),
+          ...(firstChild.role === undefined ? {} : { role: firstChild.role }),
+          conceptual: firstChild.path === undefined,
+        };
+      }
+    }
+    const following = steps[this.index + 1];
+    return following === undefined ? undefined : toStepLink(following);
   }
 
   private stepSummaries(): StepSummary[] {
@@ -1279,6 +1325,17 @@ export class WalkthroughPlayer implements vscode.Disposable {
   private emit(): void {
     this.stateEmitter.fire(this.getState());
   }
+}
+
+function toStepLink(step: StepSummary): StepLink {
+  return {
+    id: step.id,
+    title: step.title,
+    ...(step.path === undefined ? {} : { path: step.path }),
+    ...(step.startLine === undefined ? {} : { startLine: step.startLine }),
+    ...(step.role === undefined ? {} : { role: step.role }),
+    conceptual: step.conceptual,
+  };
 }
 
 function shouldStartOnOverview(walkthrough: {

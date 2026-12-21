@@ -88,6 +88,7 @@ describe("parseWalkthrough", () => {
     expect(parsed.branchScope?.branch).toBe("feat/token-expiry");
     expect(parsed.steps[0]?.anchor).toBeUndefined();
     expect(parsed.steps[0]?.role).toBe("chapter");
+    expect(parsed.steps[1]?.transition).toContain("auth_middleware");
     expect(parsed.uncoveredHunks).toHaveLength(1);
     expect(validateAgainstSchema(validBranch), JSON.stringify(validateAgainstSchema.errors)).toBe(
       true,
@@ -228,5 +229,9 @@ describe("parseWalkthrough", () => {
       },
     });
     expect(() => parseWalkthrough(dupNode)).toThrow(/duplicates node a/u);
+
+    const longTransition = structuredClone(negative.base);
+    assign(longTransition, ["steps", "0", "transition"], "x".repeat(501));
+    expect(() => parseWalkthrough(longTransition)).toThrow(/at most 500 characters/u);
   });
 });

@@ -28,6 +28,7 @@ use crate::{
 const MAX_STEPS: usize = 500;
 const MAX_IDENTIFIER_CHARACTERS: usize = 100;
 const MAX_TITLE_CHARACTERS: usize = 200;
+const MAX_TRANSITION_CHARACTERS: usize = 500;
 const MAX_EXPLANATION_CHARACTERS: usize = 10_000;
 const MAX_PROBLEM_CHARACTERS: usize = 4_000;
 const MAX_TAKEAWAYS: usize = 20;
@@ -172,7 +173,7 @@ impl CodeWalkService {
             steps.push(self.enrich_step(step, &branch_data.diff.details, &branch_data.renamed)?);
         }
         let file_order = file_order(&steps);
-        let flow_order = flow_order(&steps, &file_order)?;
+        let flow_order = flow_order(&steps, &published_order(&steps))?;
         let created_at = Utc::now().to_rfc3339();
         let walkthrough_id = Uuid::new_v4().to_string();
         let default_goal = format!(
@@ -281,7 +282,7 @@ impl CodeWalkService {
             steps.push(self.enrich_step(step, &changes.details, &renamed)?);
         }
         let file_order = file_order(&steps);
-        let flow_order = flow_order(&steps, &file_order)?;
+        let flow_order = flow_order(&steps, &published_order(&steps))?;
         let completed_at = Utc::now().to_rfc3339();
         let walkthrough_id = Uuid::new_v4().to_string();
         let walkthrough = Walkthrough {
@@ -357,7 +358,7 @@ impl CodeWalkService {
             steps.push(self.explanation_step(step)?);
         }
         let file_order = file_order(&steps);
-        let flow_order = flow_order(&steps, &file_order)?;
+        let flow_order = flow_order(&steps, &published_order(&steps))?;
         let created_at = Utc::now().to_rfc3339();
         let walkthrough_id = Uuid::new_v4().to_string();
         let walkthrough = Walkthrough {
@@ -484,6 +485,7 @@ impl CodeWalkService {
             role: step.input.role,
             path: Some(normalized_path),
             title: step.input.title,
+            transition: step.input.transition,
             explanation: step.input.explanation,
             change_kind: ChangeKind::Context,
             anchor: Some(anchor),
@@ -540,6 +542,7 @@ impl CodeWalkService {
             role: step.input.role,
             path: Some(normalized_path),
             title: step.input.title,
+            transition: step.input.transition,
             explanation: step.input.explanation,
             change_kind,
             anchor: Some(anchor),
@@ -577,6 +580,7 @@ fn conceptual_step(step: ResolvedStep) -> WalkthroughStep {
         role: Some(step.input.role.unwrap_or(StepRole::Chapter)),
         path: None,
         title: step.input.title,
+        transition: step.input.transition,
         explanation: step.input.explanation,
         change_kind: ChangeKind::Context,
         anchor: None,
@@ -657,6 +661,9 @@ fn validate_common<'a>(
             validate_non_empty("step.path", path)?;
         }
         validate_bounded("step.title", &step.title, MAX_TITLE_CHARACTERS)?;
+        if let Some(transition) = &step.transition {
+            validate_bounded("step.transition", transition, MAX_TRANSITION_CHARACTERS)?;
+        }
         validate_bounded(
             "step.explanation",
             &step.explanation,
@@ -1222,6 +1229,10 @@ fn file_order(steps: &[WalkthroughStep]) -> Vec<String> {
     })
 }
 
+fn published_order(steps: &[WalkthroughStep]) -> Vec<String> {
+    steps.iter().map(|step| step.id.clone()).collect()
+}
+
 fn flow_order(steps: &[WalkthroughStep], stable_order: &[String]) -> Result<Vec<String>> {
     let rank: BTreeMap<&str, usize> = stable_order
         .iter()
@@ -1248,7 +1259,7 @@ fn flow_order(steps: &[WalkthroughStep], stable_order: &[String]) -> Result<Vec<
     }
 }
 
-/// Topologically sorts one set of siblings, breaking ties by their file order.
+/// Topologically sorts one set of siblings, breaking ties by their published narrative order.
 fn sequence_siblings(
     siblings: &[&WalkthroughStep],
     rank: &BTreeMap<&str, usize>,
@@ -1311,9 +1322,10 @@ fn sequence_siblings(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_PREVIOUS_TEXT_CHARACTERS, describe_hunks, file_order, flow_order, infer_change_kind,
-        make_anchor, previous_text, reading_rank, resolve_hierarchy, resolve_workspace_root,
-        uncovered_hunks, validate_overview,
+        MAX_PREVIOUS_TEXT_CHARACTERS, MAX_TRANSITION_CHARACTERS, describe_hunks, file_order,
+        flow_order, infer_change_kind, make_anchor, previous_text, published_order, reading_rank,
+        resolve_hierarchy, resolve_workspace_root, uncovered_hunks, validate_common,
+        validate_overview,
     };
     use crate::model::{
         ChangeHunk, ChangeKind, CodeAnchor, DiagramEdge, DiagramNode, HunkDetail, OverviewDiagram,
@@ -1329,6 +1341,7 @@ mod tests {
             role: None,
             path: Some(format!("{id}.rs")),
             title: id.to_owned(),
+            transition: None,
             explanation: id.to_owned(),
             change_kind: ChangeKind::Modify,
             anchor: Some(CodeAnchor {
@@ -1367,6 +1380,7 @@ mod tests {
             start_line: Some(start_line),
             end_line: Some(end_line),
             title: id.to_owned(),
+            transition: None,
             explanation: id.to_owned(),
             role: None,
             flow_after: Vec::new(),
@@ -1408,6 +1422,7 @@ mod tests {
             start_line: None,
             end_line: None,
             title: id.to_owned(),
+            transition: None,
             explanation: id.to_owned(),
             role: Some(StepRole::Chapter),
             flow_after: Vec::new(),
@@ -1674,10 +1689,45 @@ mod tests {
     }
 
     #[test]
-    fn topologically_sorts_flow_with_file_order_as_tie_breaker() {
+    fn topologically_sorts_flow_with_published_order_as_tie_breaker() {
         let steps = vec![step("b", &["a"]), step("a", &[]), step("c", &[])];
         let order = flow_order(&steps, &["c".to_owned(), "a".to_owned(), "b".to_owned()]).unwrap();
         assert_eq!(order, vec!["c", "a", "b"]);
+    }
+
+    #[test]
+    fn flow_order_preserves_published_narrative_order_over_file_positions() {
+        // Callers often sit in later alphabetical paths and higher line numbers than low-level
+        // helpers; flow_order must keep the author's top-down narrative order while file_order
+        // keeps source order.
+        let steps = vec![
+            nested("entry-caller", None, "src/z_scheduler.rs", 200),
+            nested("plan-slab", None, "src/a_slab.rs", 90),
+            nested("estimate-size", None, "src/a_slab.rs", 20),
+        ];
+        assert_eq!(
+            file_order(&steps),
+            vec!["estimate-size", "plan-slab", "entry-caller"]
+        );
+        assert_eq!(
+            flow_order(&steps, &published_order(&steps)).unwrap(),
+            vec!["entry-caller", "plan-slab", "estimate-size"]
+        );
+    }
+
+    #[test]
+    fn rejects_empty_or_oversized_step_transition() {
+        let mut empty = input("one", "src/lib.rs", 1, 1);
+        empty.transition = Some("   ".to_owned());
+        assert!(validate_common("Title", "Summary", None, &[empty]).is_err());
+
+        let mut too_long = input("one", "src/lib.rs", 1, 1);
+        too_long.transition = Some("x".repeat(MAX_TRANSITION_CHARACTERS + 1));
+        assert!(validate_common("Title", "Summary", None, &[too_long]).is_err());
+
+        let mut valid = input("one", "src/lib.rs", 1, 1);
+        valid.transition = Some("Called by src/main.rs:12 on startup.".to_owned());
+        assert!(validate_common("Title", "Summary", None, &[valid]).is_ok());
     }
 
     #[test]

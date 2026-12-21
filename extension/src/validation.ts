@@ -297,6 +297,7 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
       "role",
       "path",
       "title",
+      "transition",
       "explanation",
       "changeKind",
       "anchor",
@@ -322,6 +323,10 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
     `${field}.changeKind`,
   ) satisfies ChangeKind;
   const targetAvailable = boolean(object.targetAvailable, `${field}.targetAvailable`);
+  const transition =
+    object.transition === undefined
+      ? undefined
+      : boundedString(object.transition, `${field}.transition`, 500);
   const previousText =
     object.previousText === undefined
       ? undefined
@@ -348,6 +353,7 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
       : { role: enumeration(object.role, STEP_ROLES, `${field}.role`) satisfies StepRole }),
     ...(path === undefined ? {} : { path }),
     title: boundedString(object.title, `${field}.title`, 200),
+    ...(transition === undefined ? {} : { transition }),
     explanation: boundedString(object.explanation, `${field}.explanation`, 10_000),
     changeKind,
     ...(anchor === undefined ? {} : { anchor }),

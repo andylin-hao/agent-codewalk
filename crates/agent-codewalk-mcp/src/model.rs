@@ -179,6 +179,8 @@ pub struct StepInput {
     #[serde(default)]
     pub end_line: Option<u32>,
     pub title: String,
+    #[serde(default)]
+    pub transition: Option<String>,
     pub explanation: String,
     #[serde(default)]
     pub role: Option<StepRole>,
@@ -382,6 +384,8 @@ pub struct WalkthroughStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
     pub explanation: String,
     pub change_kind: ChangeKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]

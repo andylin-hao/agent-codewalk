@@ -226,6 +226,24 @@ export function buildCliInvocation(
   }
 }
 
+const CHINESE_NARRATIVE_CONTINUITY_RULES = [
+  "   - **调用链优先、严禁自底向上跳跃（极其重要）**：",
+  "     * **入口先导 / 调用方先于被调函数**：严格按照真实执行调用链（入口/触发时机 → 主干调用点 → 核心被调函数 → 内部辅助算法 → 结果回写/消费）排列步骤，companion 会严格按你的发布顺序播放主线。",
+  "     * **无孤儿被调函数**：在展示任何核心子模块、辅助函数、估算/规划逻辑或数据结构之前，**必须先展示是谁、在什么时机调用了它**——即便调用方代码在当前分支里未改动，也必须作为前置的 `role: \"entry\"` 或 `role: \"context\"` 步骤先落到真实调用现场。",
+  "     * **主干锚定 + 下钻**：如果某阶段对应清晰的主干入口或调度函数，优先把该主干函数直接设为**带代码锚点的父步骤**，将其内部调用的关键子逻辑挂在它下面（`parentId`）；若跨多文件无单一主干，再使用概念章节（`role: \"chapter\"`，省略 `path`/`startLine`/`endLine`），且该章节第 1 个子步骤必须是触发入口或调用方。",
+  "     * **每步必填 `transition`（承上启下，1 句短话、不超过 120 字）**：明确交代“上一步/调用方如何流转到当前代码块、传入了什么状态”（引用调用点时带上 `path/to/file:line` 方便点击查看）；第 1 步说明外部触发入口或执行起点。",
+  "     * `overview.diagram` 自上而下的节点顺序必须与顶层主线步骤保持一致。",
+].join("\n");
+
+const ENGLISH_NARRATIVE_CONTINUITY_RULES = [
+  "   - **Entry-first, caller-before-callee narrative (critical)**:",
+  "     * **Follow the real execution chain**: order steps strictly from trigger/entry -> caller call-site -> core callee -> internal helper/algorithm -> state handoff/consumer. The companion preserves your published narrative order in flow mode.",
+  "     * **No orphan callees**: NEVER introduce a low-level helper, sizing/planning routine, or internal data structure before showing where and when it is invoked. Even if the caller is unchanged on this branch, include the real call-site first as a `role: \"entry\"` or `role: \"context\"` step.",
+  "     * **Anchor the spine and drill down**: when a stage has a real dispatcher or entry function, prefer anchoring the parent step directly to that spine function and hanging its callees beneath it via `parentId`; use a path-less conceptual chapter (`role: \"chapter\"`) only when a stage spans multiple files without one spine, and start that chapter with the trigger/caller block.",
+  "     * **Provide `transition` on every step (1 crisp sentence, <= 160 chars)**: state exactly how control or data arrives here from the previous step or caller (include clickable `path/to/file:line` caller citations when relevant); on step 1, state what triggers the entry point.",
+  "     * Keep `overview.diagram` top-to-bottom order aligned with your top-level narrative order.",
+].join("\n");
+
 const CHINESE_TECHNICAL_STYLE_RULES = [
   "   - **中文写作与术语规范（严禁机翻腔）**：",
   "     * 用自然、地道的中文工程技术语言与全角标点写讲解，像资深工程师面对面串讲一样流畅，避免英文从句直译和生硬被动语态。",
@@ -262,17 +280,17 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
       "",
       "执行步骤：",
       `1. 先调用 \`inspect_branch_diff\`（${scopeNote}，${workingTreeNote}），查看分支 commit、改动文件与精确 hunk 坐标。`,
-      "2. 阅读关键改动文件及其必要上下文，先理清整体设计思路，再组织逐块代码讲解。",
+      "2. 阅读关键改动文件，**并必须用只读搜索（`grep`/`Grep`）向上追踪核心新增/修改符号的真实调用方和触发入口**（哪怕调用方文件未改动），先打通「入口 → 调用链 → 核心改动」完整脉络再挑选代码块。",
       `3. 调用 \`publish_branch_walkthrough\`（agent="${options.agent}"，保持相同的 baseRef 与 includeWorkingTree）：`,
       "   - 必须提供**图形优先、极简可读**的结构化 `overview`（禁止写一大段长文字）：",
       "     * `problem`：用 **1 句短话**（不超过 60 字）说清这个分支解决什么问题。",
       "     * `design`：用 **2~3 条极简短句**（每条换行并以 `- ` 开头，总计不超过 180 字）概括核心架构决策与权衡；具体模块关系交给 `diagram` 表达，禁止写长段落。",
       "     * `diagram`（**视觉核心，必填**）：4~8 个高层次模块/阶段节点和有向边；每个节点填简短 `label`、一句话 `detail`（不超过 25 字）和关联章节/步骤的 `stepId`；每条边务必填 2~6 字动词 `label`（如 `触发`、`校验`、`派发`、`渲染`）直观展示流转关系。",
       "     * `takeaways`：2~4 条精炼的一句话 Review 关注点或关键不变量。",
-      "   - 顶层用 3~5 个概念章节（省略 `path`/`startLine`/`endLine`，设 `role: \"chapter\"`），按理解逻辑顺序串联整条主线。",
-      "   - 每个章节下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context），讲清：做了什么、为什么这样设计、与本章总体逻辑的映射关系、交给下一步什么。",
+      "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context），讲清：做了什么、为什么这样设计、与主线逻辑的映射关系、交给下一步什么。",
+      CHINESE_NARRATIVE_CONTINUITY_RULES,
       "   - **纯核心脉络模式**：跳过机械 import、锁文件、格式化、重复样板等低信息量 hunk，companion 会自动把其余改动列到折叠清单里。",
-      "   - **效率要求**：并行只读核心改动文件，无需逐个通读次要或未改动文件，理清主线后尽快调用 `publish_branch_walkthrough` 发布。",
+      "   - **效率要求**：并行只读核心改动文件并定向 `grep` 追踪调用方，跳过无关文件，理清完整调用链后尽快调用 `publish_branch_walkthrough` 发布。",
       `   - 视角要求：${styleGuide}`,
       CHINESE_TECHNICAL_STYLE_RULES,
       "4. 发布成功后用一句话简短确认即可。",
@@ -284,17 +302,17 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
     "",
     "Instructions:",
     `1. Call \`inspect_branch_diff\` first (${scopeNote}, ${workingTreeNote}) to see the commits, changed files, and exact hunk coordinates.`,
-    "2. Read the key changed files and necessary surrounding context to understand the overall design before selecting blocks.",
+    "2. Read the key changed files and use read-only search (`grep`/`Grep`) to trace the real callers and entry triggers of every core added or modified symbol—even when the caller file was not modified—before picking steps.",
     `3. Call \`publish_branch_walkthrough\` (agent="${options.agent}" with the same baseRef and includeWorkingTree):`,
     "   - Provide a **visual-first, concise** structured `overview` (never write a long wall of prose):",
     "     * `problem`: 1 crisp sentence (under 25 words) stating what this branch solves.",
     "     * `design`: 2-3 short bullet lines (each starting with `- `, under 70 words total) covering key architectural decisions; express component flows in `diagram`, not long paragraphs.",
     "     * `diagram` (**visual centerpiece, required**): 4-8 high-level component/stage nodes and directed edges; give each node a concise `label`, short `detail` (<= 8 words), and `stepId` linked to a chapter/step, and give every edge a short verb `label` (e.g. `parse`, `validate`, `dispatch`, `render`).",
     "     * `takeaways`: 2-4 crisp one-line invariants or review hotspots.",
-    "   - Organize the top level into 3-5 conceptual chapters (omit `path`, `startLine`, `endLine`, and set `role: \"chapter\"`).",
-    "   - Under each chapter, include 1-4 focused core code steps (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context) explaining what changed, why, how it maps to the overall design, and what depends on it.",
+    "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-4 focused core code steps under each (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context) explaining what changed, why, how it maps to the overall design, and what depends on it.",
+    ENGLISH_NARRATIVE_CONTINUITY_RULES,
     "   - Pure core-narrative mode: skip boilerplate imports, formatting, lockfiles, and mechanical glue; the companion lists remaining hunks separately automatically.",
-    "   - Stay fast: read key changed files in parallel, skip minor or unchanged files, and call `publish_branch_walkthrough` as soon as the core narrative is clear.",
+    "   - Stay fast: read key changed files in parallel and run targeted caller searches, skip unrelated files, and call `publish_branch_walkthrough` once the call chain is clear.",
     `   - Style focus: ${styleGuide}`,
     "   - Write clear, concise English.",
     "4. Once published, reply with a one-sentence confirmation.",
@@ -311,16 +329,16 @@ export function buildTopicExplanationPrompt(options: TopicPromptOptions): string
       `用户想了解的主题：${options.topic}`,
       "",
       "执行步骤：",
-      "1. 先只读探索代码库目录结构、入口文件和与上述主题直接相关的核心模块（尽量并行读取关键文件，跳过无关目录和样板文件）。",
-      "2. 理清端到端的执行链路、模块边界和核心数据结构后，组织自顶向下的逐块讲解。",
+      "1. 先只读探索代码库目录结构、真实入口/触发点，以及与上述主题直接相关的核心模块（尽量并行读取关键文件，并用 `grep`/`Grep` 查清核心函数被谁调用）。",
+      "2. 理清「外部入口 → 主干调度 → 核心机制 → 状态/输出」端到端调用链路后，再组织逐块讲解。",
       `3. 调用 \`publish_explanation\`（agent="${options.agent}"，\`topic\` 填用户的主题，\`title\` 与 \`summary\` 清晰概括核心结论）：`,
       "   - 必须提供**图形优先、极简可读**的结构化 `overview`（禁止写一大段长文字）：",
       "     * `problem`：用 **1 句短话**（不超过 60 字）说清该代码库、功能或模块的核心职责与解决的问题。",
       "     * `design`：用 **2~3 条极简短句**（每条换行并以 `- ` 开头，总计不超过 180 字）概括整体分层、核心机制或关键设计权衡；具体调用与数据流交给 `diagram` 表达，禁止写长段落。",
       "     * `diagram`（**视觉核心，必填**）：4~8 个高层次组件/阶段节点和有向边；每个节点填简短 `label`、一句话 `detail`（不超过 25 字）和关联章节/步骤的 `stepId`；每条边务必填 2~6 字动词 `label`（如 `接收`、`调度`、`读写`、`渲染`）直观展示主流程。",
       "     * `takeaways`：2~4 条精炼的一句话关键不变量、状态边界或阅读要点。",
-      "   - 顶层用 3~5 个概念章节（省略 `path`/`startLine`/`endLine`，设 `role: \"chapter\"`），按实际执行或理解主线串联。",
-      "   - 每个章节下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context，并用 `flowAfter` 标明同级执行依赖），讲清：这段代码在流程中做什么、为什么这样设计、与本章总体逻辑的映射关系、如何流转到下一步。",
+      "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context，并用 `flowAfter` 标明同级执行依赖），讲清：这段代码在流程中做什么、为什么这样设计、与本章总体逻辑的映射关系、如何流转到下一步。",
+      CHINESE_NARRATIVE_CONTINUITY_RULES,
       "   - 所有代码块步骤必须指向仓库中真实存在的精确行号，聚焦最核心的 6~15 个代码块，跳过无关样板与琐碎工具函数。",
       CHINESE_TECHNICAL_STYLE_RULES,
       "4. 发布成功后用一句话简短确认即可。",
@@ -333,16 +351,16 @@ export function buildTopicExplanationPrompt(options: TopicPromptOptions): string
     `Topic requested by the user: ${options.topic}`,
     "",
     "Instructions:",
-    "1. Inspect the repository layout, entry points, and the core modules relevant to the requested topic in read-only mode (read key files in parallel and skip unrelated boilerplate).",
-    "2. Understand the end-to-end execution flow, component boundaries, and key data structures before selecting code blocks.",
+    "1. Inspect the repository layout, real entry points/triggers, and the core modules relevant to the requested topic in read-only mode (read key files in parallel and use `grep`/`Grep` to trace callers).",
+    "2. Map the end-to-end execution chain (entry -> spine dispatcher -> core logic -> helpers -> outputs) before selecting code blocks.",
     `3. Call \`publish_explanation\` (agent="${options.agent}", set \`topic\` to the user's request, and write a concise \`title\` and \`summary\`):`,
     "   - Provide a **visual-first, concise** structured `overview` (never write a long wall of prose):",
     "     * `problem`: 1 crisp sentence (under 25 words) stating what this codebase, feature, or module is responsible for.",
     "     * `design`: 2-3 short bullet lines (each starting with `- `, under 70 words total) covering core layers and key architectural decisions; express flows in `diagram`, not long paragraphs.",
     "     * `diagram` (**visual centerpiece, required**): 4-8 high-level component/stage nodes and directed edges; give each node a concise `label`, short `detail` (<= 8 words), and `stepId` linked to a chapter/step, and give every edge a short verb `label` (e.g. `parse`, `schedule`, `dispatch`, `render`).",
     "     * `takeaways`: 2-4 crisp one-line invariants, boundaries, or key mental-model points.",
-    "   - Organize the top level into 3-5 conceptual chapters (omit `path`, `startLine`, `endLine`, and set `role: \"chapter\"`) ordered by how the mechanism actually runs.",
-    "   - Under each chapter, include 1-4 focused core code steps (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context and use `flowAfter` for sibling flow dependencies) explaining what the block does, why it is designed that way, how it maps to the overall flow, and what runs next.",
+    "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-4 focused core code steps under each (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context and use `flowAfter` for sibling flow dependencies) explaining what the block does, why it is designed that way, how it maps to the overall flow, and what runs next.",
+    ENGLISH_NARRATIVE_CONTINUITY_RULES,
     "   - Every anchored step must point to real current line ranges; focus on the 6-15 core blocks that carry the mechanism.",
     "   - Write clear, concise English.",
     "4. Once published, reply with a one-sentence confirmation.",
@@ -403,6 +421,9 @@ export function buildQuestionPrompt(options: QuestionPromptOptions): string {
       sections.push(
         `File: ${step.path}:${String(step.anchor.startLine)}-${String(step.anchor.endLine)} (${step.changeKind})`,
       );
+    }
+    if (step.transition !== undefined) {
+      sections.push(`Transition from previous step: ${step.transition}`);
     }
     sections.push(`Walkthrough explanation:\n${step.explanation}`);
     if (options.codeSnippet !== undefined && options.codeSnippet.trim().length > 0) {

@@ -403,6 +403,14 @@
           "deletions": 0
         }
       }
+    },
+    {
+      "name": "empty-step-transition",
+      "layer": "schema",
+      "expect": "transition must be a non-empty string",
+      "set": {
+        "steps.0.transition": ""
+      }
     }
   ]
 }

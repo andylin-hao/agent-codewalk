@@ -118,9 +118,16 @@ Steps express two independent relationships:
 
 The companion derives two complete orders:
 
-- **File order** sorts anchored blocks by file and position.
-- **Flow order** performs a stable topological traversal of the validated dependency
-  graph.
+- **File order** sorts anchored blocks by file and position (for the "By file" view).
+- **Flow order** performs a stable topological traversal of the validated sibling
+  `flowAfter` graph, breaking ties by the agent's **published narrative order** rather
+  than file paths or line numbers so entry-first, caller-before-callee walkthroughs never
+  get scrambled back into bottom-up source order.
+
+Each step may also carry an optional `transition` string (up to 500 characters) explaining
+how control or data arrives from the previous step or caller; the sidebar renders it as a
+bridge banner at the top of the step card with clickable `path:line` caller links, paired
+with a clickable next-step preview at the bottom of the card.
 
 The extension graph displays the second relationship, while expansion and collapse follow
 the first. Keyboard navigation moves through visible steps so a collapsed subtree is not

@@ -487,6 +487,10 @@ export function html(messages: Messages = messagesFor("en")): string {
 
       <section class="card" aria-labelledby="step-title">
         <div id="breadcrumbs" class="breadcrumbs" hidden></div>
+        <div id="step-bridge" class="step-bridge" hidden>
+          <span id="step-bridge-tag" class="bridge-tag"></span>
+          <span id="step-bridge-body" class="bridge-body"></span>
+        </div>
         <div class="card-top">
           <div class="badge-group">
             <span id="role-badge" class="badge role" hidden></span>
@@ -511,6 +515,11 @@ export function html(messages: Messages = messagesFor("en")): string {
           <button id="return-step" type="button" hidden>${escapeHtml(messages.returnToStep)}</button>
         </div>
         <div id="flow-after" class="flow-after muted" hidden></div>
+        <button id="next-preview" class="next-preview" type="button" hidden>
+          <span class="next-preview-tag">${escapeHtml(messages.upNextLabel)}</span>
+          <span id="next-preview-title" class="next-preview-title"></span>
+          <span id="next-preview-meta" class="next-preview-meta"></span>
+        </button>
       </section>
 
       <section id="step-qa" class="qa-box"></section>
@@ -824,6 +833,28 @@ function styles(): string {
     .breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px; font-size: .76em; color: var(--vscode-descriptionForeground); }
     .crumb-btn { border: 0; background: none; padding: 0; color: var(--vscode-textLink-foreground); font-size: inherit; }
     .crumb-btn:hover { text-decoration: underline; background: none; }
+    .step-bridge {
+      display: flex; align-items: flex-start; gap: 6px;
+      padding: 6px 8px; margin-bottom: 8px; border-radius: 5px; font-size: .82em;
+      border-left: 2px solid var(--vscode-textLink-foreground);
+      background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+    }
+    .bridge-tag {
+      flex: none; font-size: .82em; font-weight: 600;
+      padding: 0 5px; border-radius: 8px; margin-top: 1px;
+      color: var(--vscode-textLink-foreground); border: 1px solid currentColor;
+    }
+    .bridge-body { flex: 1; min-width: 0; color: var(--vscode-foreground); overflow-wrap: anywhere; }
+    .next-preview {
+      display: flex; align-items: baseline; gap: 6px; width: 100%; text-align: left;
+      margin-top: 10px; padding: 6px 8px; border-radius: 5px; font-size: .82em;
+      background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+    }
+    .next-preview:hover { border-color: var(--vscode-textLink-foreground); background: var(--vscode-list-hoverBackground); }
+    .next-preview-tag { flex: none; font-weight: 600; color: var(--vscode-textLink-foreground); white-space: nowrap; }
+    .next-preview-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .next-preview-meta { flex: none; font-size: .88em; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); }
 
     .card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
     .badge-group, .card-top-right { display: flex; align-items: center; gap: 5px; }
@@ -1034,6 +1065,7 @@ function script(): string {
     byId('tab-step').addEventListener('click', () => send('startReading'));
     byId('start-reading').addEventListener('click', () => send('startReading'));
     byId('next').addEventListener('click', () => { jumpedToCitation = false; send('next'); });
+    byId('next-preview').addEventListener('click', () => { jumpedToCitation = false; send('next'); });
     byId('previous').addEventListener('click', () => { jumpedToCitation = false; send('previous'); });
     byId('refresh').addEventListener('click', () => send('refresh'));
     byId('setup').addEventListener('click', () => send('setup'));
@@ -1866,6 +1898,7 @@ function script(): string {
       const conceptual = !step.path || !step.anchor;
 
       renderBreadcrumbs();
+      renderStepBridge(step);
       const roleBadge = byId('role-badge');
       if (step.role) {
         roleBadge.hidden = false;
@@ -1910,6 +1943,7 @@ function script(): string {
       byId('mode-graph').setAttribute('aria-checked', String(state.mode === 'graph'));
 
       renderFlowAfter();
+      renderNextPreview();
       renderQaBox(byId('step-qa'), step.id, MESSAGES.askSuggestions);
       renderSteps();
       renderGraph();
@@ -1930,6 +1964,47 @@ function script(): string {
         items.push(btn);
       });
       el.replaceChildren.apply(el, items);
+    }
+
+    function renderStepBridge(step) {
+      const box = byId('step-bridge');
+      const tag = byId('step-bridge-tag');
+      const body = byId('step-bridge-body');
+      const transition = step.transition ? String(step.transition).trim() : '';
+      if (transition) {
+        box.hidden = false;
+        tag.textContent = state.prevStep ? MESSAGES.bridgeLabel : MESSAGES.entryBridgeLabel;
+        body.replaceChildren();
+        appendInlineRich(body, transition);
+        return;
+      }
+      if (state.prevStep) {
+        box.hidden = false;
+        tag.textContent = MESSAGES.fromPreviousLabel;
+        const link = document.createElement('button');
+        link.type = 'button';
+        link.className = 'crumb-btn';
+        link.textContent = state.prevStep.title;
+        link.addEventListener('click', () => {
+          jumpedToCitation = false;
+          send('selectStep', { stepId: state.prevStep.id });
+        });
+        body.replaceChildren(link);
+        return;
+      }
+      box.hidden = true;
+    }
+
+    function renderNextPreview() {
+      const btn = byId('next-preview');
+      const next = state.nextStep;
+      btn.hidden = !next;
+      if (!next) return;
+      text('next-preview-title', next.title);
+      const meta = next.path
+        ? (next.path + (next.startLine ? ':' + next.startLine : ''))
+        : (next.role ? ((MESSAGES.roles && MESSAGES.roles[next.role]) || next.role) : '');
+      text('next-preview-meta', meta);
     }
 
     function renderChapterChildren(conceptual) {

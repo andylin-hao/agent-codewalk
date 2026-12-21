@@ -2,7 +2,7 @@
   "name": "agent-codewalk",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "publisher": "agent-codewalk",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -394,7 +394,7 @@
         },
         "agentCodeWalk.initialDepth": {
           "type": "number",
-          "default": 1,
+          "default": 2,
           "minimum": 1,
           "maximum": 8,
           "description": "%configuration.initialDepth.description%"

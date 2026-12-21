@@ -407,11 +407,27 @@ describe("WalkthroughPlayer", () => {
     expect(lastRanges(editorFor("src/lib.rs"), contextDecoration)).toEqual([[2, 2]]);
   });
 
-  it("opens one level by default, and opens children on request", async () => {
+  it("opens two levels by default so chapters and children stay visible, and respects initialDepth = 1", async () => {
     await publishNestedSession();
     await player.openLatest();
 
+    expect(player.getState().steps.map((step) => step.id)).toEqual([
+      "ready",
+      "ready-body",
+      "caller",
+    ]);
+    expect(player.getState().prevStep).toBeUndefined();
+    expect(player.getState().nextStep?.id).toBe("ready-body");
+
+    await player.next();
+    expect(player.getState().prevStep?.id).toBe("ready");
+    expect(player.getState().nextStep?.id).toBe("caller");
+
+    mockState.configuration.set("agentCodeWalk.initialDepth", 1);
+    await player.openLatest();
     expect(player.getState().steps.map((step) => step.id)).toEqual(["ready", "caller"]);
+    // Even when collapsed, nextStep previews the child that pressing Next will reveal.
+    expect(player.getState().nextStep?.id).toBe("ready-body");
     await player.toggleStep("ready");
     expect(player.getState().steps.map((step) => step.id)).toEqual([
       "ready",
@@ -421,6 +437,7 @@ describe("WalkthroughPlayer", () => {
   });
 
   it("opens a closed step rather than stepping over its detail", async () => {
+    mockState.configuration.set("agentCodeWalk.initialDepth", 1);
     await publishNestedSession();
     await player.openLatest();
     expect(player.getState().step?.id).toBe("ready");
@@ -558,6 +575,7 @@ describe("WalkthroughPlayer", () => {
   });
 
   it("counts the hidden children of a closed step", async () => {
+    mockState.configuration.set("agentCodeWalk.initialDepth", 1);
     await publishNestedSession();
     await player.openLatest();
 
@@ -850,6 +868,7 @@ describe("WalkthroughPlayer", () => {
           endLine: 3,
           text: "pub fn ready() -> bool {\n    true\n}",
           title: "Expose readiness",
+          transition: "Called by src/main.rs:2 during startup initialization.",
           previousText: "pub fn ready() -> bool {\n    false\n}",
         }),
       ],

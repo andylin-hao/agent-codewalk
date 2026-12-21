@@ -71,6 +71,7 @@
       "role": "guard",
       "path": "src/auth.rs",
       "title": "Reject tokens past their skew window",
+      "transition": "Called by auth_middleware at src/middleware.rs:42 before dispatching the request to route handlers.",
       "explanation": "Rejecting tokens here guarantees downstream handlers always observe an active session.",
       "changeKind": "add",
       "anchor": {

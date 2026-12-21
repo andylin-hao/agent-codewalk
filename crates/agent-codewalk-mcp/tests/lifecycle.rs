@@ -82,6 +82,7 @@ fn publishes_only_changes_made_after_the_task_baseline() {
                 start_line: Some(5),
                 end_line: Some(7),
                 title: "Expose readiness".to_owned(),
+                transition: None,
                 explanation: "The new helper returns the component readiness state.".to_owned(),
                 role: None,
                 flow_after: Vec::new(),
@@ -138,6 +139,7 @@ fn keeps_the_task_when_publication_has_uncovered_hunks() {
                 start_line: Some(1),
                 end_line: Some(1),
                 title: "Wrong range".to_owned(),
+                transition: None,
                 explanation: "This does not cover line two.".to_owned(),
                 role: None,
                 flow_after: Vec::new(),
@@ -181,6 +183,7 @@ fn publishes_a_visibly_degraded_session_when_begin_task_was_missed() {
                 start_line: Some(1),
                 end_line: Some(3),
                 title: "Update the default".to_owned(),
+                transition: None,
                 explanation: "The helper now returns the requested default.".to_owned(),
                 role: None,
                 flow_after: Vec::new(),
@@ -247,6 +250,7 @@ fn lists_generated_changes_without_requiring_a_highlight_step() {
                 start_line: Some(1),
                 end_line: Some(3),
                 title: "Update the value".to_owned(),
+                transition: None,
                 explanation: "The helper now returns the new value.".to_owned(),
                 role: None,
                 flow_after: Vec::new(),
@@ -293,6 +297,7 @@ fn records_uncovered_hunks_instead_of_failing_on_a_degraded_baseline() {
                 start_line: Some(1),
                 end_line: Some(3),
                 title: "Update the default".to_owned(),
+                transition: None,
                 explanation: "The helper returns the requested default.".to_owned(),
                 role: None,
                 flow_after: Vec::new(),
@@ -356,6 +361,7 @@ fn records_the_replaced_text_so_a_step_can_show_a_diff() {
                 start_line: Some(2),
                 end_line: Some(2),
                 title: "Return the new default".to_owned(),
+                transition: None,
                 explanation: "Callers now observe the updated default.".to_owned(),
                 role: None,
                 flow_after: Vec::new(),
@@ -401,6 +407,7 @@ fn publishes_an_explanation_of_unchanged_code() {
                 start_line: Some(1),
                 end_line: Some(3),
                 title: "The helper".to_owned(),
+                transition: None,
                 explanation: "Callers read the default from here.".to_owned(),
                 role: None,
                 flow_after: Vec::new(),
@@ -461,6 +468,7 @@ fn an_explanation_needs_no_task_and_leaves_none_behind() {
                 start_line: Some(1),
                 end_line: Some(3),
                 title: "The helper".to_owned(),
+                transition: None,
                 explanation: "Callers read the default from here.".to_owned(),
                 role: None,
                 flow_after: Vec::new(),
@@ -520,6 +528,7 @@ fn marks_a_step_outside_the_change_set_as_context() {
                     start_line: Some(2),
                     end_line: Some(2),
                     title: "The new default".to_owned(),
+                    transition: None,
                     explanation: "The helper returns the updated default.".to_owned(),
                     role: None,
                     flow_after: Vec::new(),
@@ -532,6 +541,7 @@ fn marks_a_step_outside_the_change_set_as_context() {
                     start_line: Some(2),
                     end_line: Some(2),
                     title: "Who reads it".to_owned(),
+                    transition: None,
                     explanation: "This caller is unchanged but shows the effect.".to_owned(),
                     role: None,
                     flow_after: vec!["value".to_owned()],
@@ -640,6 +650,7 @@ fn inspects_and_publishes_a_branch_diff_in_core_narrative_mode() {
                     start_line: None,
                     end_line: None,
                     title: "Core readiness logic".to_owned(),
+                    transition: None,
                     explanation: "Groups the core behavioral change on this branch.".to_owned(),
                     role: Some(StepRole::Chapter),
                     flow_after: Vec::new(),
@@ -652,6 +663,7 @@ fn inspects_and_publishes_a_branch_diff_in_core_narrative_mode() {
                     start_line: Some(1),
                     end_line: Some(7),
                     title: "Update value and expose ready()".to_owned(),
+                    transition: Some("Invoked by startup checks in src/main.rs:1.".to_owned()),
                     explanation: "Updates the default value and adds the readiness predicate."
                         .to_owned(),
                     role: Some(StepRole::Core),
@@ -675,6 +687,10 @@ fn inspects_and_publishes_a_branch_diff_in_core_narrative_mode() {
         "feat/readiness"
     );
     assert!(walkthrough.steps[0].anchor.is_none());
+    assert_eq!(
+        walkthrough.steps[1].transition.as_deref(),
+        Some("Invoked by startup checks in src/main.rs:1.")
+    );
     assert_eq!(walkthrough.steps[1].previous_text.as_deref(), Some("    1"));
     assert_eq!(walkthrough.uncovered_hunks.len(), 1);
     assert_eq!(walkthrough.uncovered_hunks[0].path, "src/notes.rs");

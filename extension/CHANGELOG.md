@@ -4,6 +4,28 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.6
+
+### Entry-first call-chain continuity and narrative step bridges
+
+- Fix `flow_order` in the Rust MCP companion (`service.rs`) to break topological-sort
+  ties using the agent's **published narrative order** instead of alphabetical file paths
+  and ascending line numbers, stopping top-down walkthroughs from being scrambled into
+  bottom-up helper order while keeping "By file" view sorted by source location.
+- Add an optional backward-compatible `transition` field on steps (`walkthrough-v1.schema.json`,
+  Rust companion, MCP tool schemas, and TypeScript validator) that explains how control or
+  data arrives from the previous step or caller.
+- Render a **Bridge** banner at the top of each step card (with clickable `path:line`
+  caller citations and automatic previous-step fallback for older sessions), a clickable
+  **Next →** preview strip at the bottom of each card, and change the default
+  `agentCodeWalk.initialDepth` from `1` to `2` so chapters and their core blocks open
+  together without shifting step totals. Align `childrenOf` with the active flow/file
+  order.
+- Upgrade branch walkthrough prompts, codebase/module topic prompts, and `SKILL.md` to
+  enforce entry-first, caller-before-callee narratives (tracing real callers via read-only
+  search even when untouched, forbidding orphan callees, anchoring spine dispatchers when
+  applicable, and requiring `transition` bridges).
+
 ## 0.9.5
 
 ### On-demand codebase/module walkthroughs and natural Chinese technical prose

@@ -49,10 +49,7 @@ recorded automatically.
 If the task EXPLAINS unchanged code -- analyze, explain, review, trace, walk me through, \
 how does X work, where does Y happen -- call publish_explanation with no begin_task.
 
-Structure it clearly: 3 to 5 top-level chapters carrying the overall flow, with children \
-naming them in parentId, role tags (chapter/entry/core/data/wiring/guard/test/context), \
-and sibling-only flowAfter edges. Write in the user's language, keep ranges to 5 to 25 \
-lines, and state what changed, why, and how it fits the overall design.";
+Structure it clearly: follow the real execution chain from entry/caller down to callees (never introduce a helper before showing where it is called), use 3 to 5 top-level steps or chapters carrying the overall flow, with children naming them in parentId, role tags (chapter/entry/core/data/wiring/guard/test/context), a concise transition bridge on each step, and sibling-only flowAfter edges. Write in the user's language, keep ranges to 5 to 25 lines, and state what changed, why, and how it fits the overall design.";
 
 #[derive(Debug, Deserialize)]
 struct ToolCall {
@@ -226,7 +223,7 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "publish_explanation",
             "title": "Publish code explanation walkthrough",
-            "description": "Publish a navigable explanation of existing code, for a request to analyze, explain, review, trace, or walk through how something works when no files are being changed. The user steps through the explanation in their editor with each block highlighted, instead of reading a wall of prose. Requires no begin_task and no baseline; every anchored step must point at code that exists right now. Use publish_branch_walkthrough for branch diffs or publish_walkthrough for task edits.",
+            "description": "Publish a navigable, entry-first explanation of existing code, for a request to analyze, explain, review, trace, or walk through how something works when no files are being changed. Start at the real entry point or caller and step down the execution chain with a transition bridge on each step so the reader never loses context. Requires no begin_task and no baseline; every anchored step must point at code that exists right now. Use publish_branch_walkthrough for branch diffs or publish_walkthrough for task edits.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -275,7 +272,7 @@ fn branch_publish_tool() -> Value {
     json!({
         "name": "publish_branch_walkthrough",
         "title": "Publish branch diff walkthrough",
-        "description": "Publish a clear, top-down core-narrative walkthrough of the current Git branch diff. Provide a structured overview (problem, design, takeaways, architecture diagram), 3 to 5 conceptual chapter parents, and focused core code steps. Boilerplate or low-signal hunks may be omitted and are listed separately automatically.",
+        "description": "Publish a clear, entry-first core-narrative walkthrough of the current Git branch diff. Provide a structured overview (problem, design, takeaways, architecture diagram), start from the real entry point or caller (even if unchanged, as context) before diving into callees/helpers, include a transition bridge on each step, and organize 3 to 5 top-level chapters or anchored spine steps. Boilerplate or low-signal hunks may be omitted and are listed separately automatically.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,
@@ -370,6 +367,12 @@ fn steps_schema() -> Value {
                 "startLine": { "type": "integer", "minimum": 1, "description": "Required for leaf steps. May be omitted on a parent step." },
                 "endLine": { "type": "integer", "minimum": 1 },
                 "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "transition": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "description": "One concise sentence explaining how execution or data flows from the previous step or caller into this block (include clickable path:line citations when referencing a caller)."
+                },
                 "explanation": { "type": "string", "minLength": 1, "maxLength": 10000 },
                 "flowAfter": {
                     "type": "array",

@@ -74,6 +74,10 @@ export interface Messages {
   readonly stepCounter: string;
   readonly stepUnit: string;
   readonly runsAfter: string;
+  readonly bridgeLabel: string;
+  readonly entryBridgeLabel: string;
+  readonly fromPreviousLabel: string;
+  readonly upNextLabel: string;
   readonly staleNotice: string;
   readonly relocatedNotice: string;
   readonly degradedNotice: string;
@@ -202,6 +206,10 @@ const english: Messages = {
   stepCounter: "Step {0} of {1}",
   stepUnit: "steps",
   runsAfter: "Runs after: ",
+  bridgeLabel: "Bridge",
+  entryBridgeLabel: "Trigger",
+  fromPreviousLabel: "From",
+  upNextLabel: "Next →",
   staleNotice: "This block moved or changed since publication, so nothing is highlighted.",
   relocatedNotice: "The block moved. Agent CodeWalk found exactly one match and highlighted it.",
   degradedNotice:
@@ -353,6 +361,10 @@ const simplifiedChinese: Messages = {
   stepCounter: "第 {0} 步，共 {1} 步",
   stepUnit: "步",
   runsAfter: "承接自：",
+  bridgeLabel: "承接",
+  entryBridgeLabel: "入口",
+  fromPreviousLabel: "承接自",
+  upNextLabel: "下一步 →",
   staleNotice: "该代码块在发布后移动或改变，因此没有高亮任何位置。",
   relocatedNotice: "代码块已移动。Agent CodeWalk 找到唯一匹配并高亮了它。",
   degradedNotice: "发布时没有完整的 baseline，范围可能包含更早的修改。",

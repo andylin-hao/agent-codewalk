@@ -311,6 +311,8 @@ describe("prompt builders", () => {
       expect(zh).toContain('baseRef="main"');
       expect(zh).toContain("slab");
       expect(zh).toContain("严禁机翻腔");
+      expect(zh).toContain("无孤儿被调函数");
+      expect(zh).toContain("transition");
 
       const en = buildBranchWalkthroughPrompt({
         includeWorkingTree: false,
@@ -320,6 +322,8 @@ describe("prompt builders", () => {
       });
       expect(en).toContain("includeWorkingTree=false");
       expect(en).toContain("auto-detect");
+      expect(en).toContain("No orphan callees");
+      expect(en).toContain("transition");
     }
   });
 
@@ -334,6 +338,7 @@ describe("prompt builders", () => {
     expect(zh).toContain("讲解 KV cache 的 slab 分配与回收流程");
     expect(zh).toContain("严禁机翻腔");
     expect(zh).toContain("slab");
+    expect(zh).toContain("transition");
 
     const en = buildTopicExplanationPrompt({
       topic: "Explain the scheduler pipeline end to end",
@@ -344,6 +349,7 @@ describe("prompt builders", () => {
     expect(en).toContain('agent="claude-code"');
     expect(en).toContain("Explain the scheduler pipeline end to end");
     expect(en).toContain("diagram");
+    expect(en).toContain("No orphan callees");
   });
 
   it("assembles compact Q&A context with overview, breadcrumbs, code, diff, and history", () => {
@@ -354,6 +360,7 @@ describe("prompt builders", () => {
       endLine: 15,
       text: "fn check() {}",
       title: "Check expiry",
+      transition: "Called by auth middleware at src/middleware.rs:20 before route dispatch.",
       previousText: "fn old() {}",
     });
     const walkthrough = buildWalkthrough("/repo", [step], {
@@ -384,6 +391,7 @@ describe("prompt builders", () => {
     });
     expect(prompt).toContain("feat/auth vs main");
     expect(prompt).toContain("1. Middleware > Check expiry");
+    expect(prompt).toContain("Transition from previous step: Called by auth middleware");
     expect(prompt).toContain("fn old() {}");
     expect(prompt).toContain("Prior?");
     expect(prompt).toContain("What if clock drifts?");

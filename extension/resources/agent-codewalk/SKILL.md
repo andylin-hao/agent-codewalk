@@ -33,9 +33,10 @@ Use `publish_explanation` when the user asks you to analyze, explain, review, tr
 - No `begin_task`, no baseline, no coverage validation. Just publish when your analysis is done.
 - `topic` is the question in the user's own words. `summary` is your answer in a few sentences, for someone who has not opened a file yet.
 - **Lead with a visual-first overview (no walls of text).** Fill `overview` with a 1-sentence `problem`, 2 to 3 short bullet lines in `design`, a 4 to 8 node `diagram` (with short verb edge `label`s and `stepId` links), and 2 to 4 crisp `takeaways`.
-- Organize top-level stages into 3 to 5 conceptual chapters (`role: "chapter"`, omitting `path`, `startLine`, and `endLine`) with 1 to 4 focused code blocks (5 to 25 lines each, with `role` and `flowAfter`) under each chapter.
+- **Follow the live call chain from entry to callees.** Start at the real entry point, trigger, or caller before drilling into internal helpers or data structures. Anchor spine dispatchers directly as parent steps when one exists, or use conceptual chapters (`role: "chapter"`) whose first child is the trigger/caller.
+- **Add a concise `transition` bridge to every step** explaining how execution or data arrives from the previous step or caller (citing `path/to/file:line` when referencing a call site).
 - Every anchored step must point at code that exists right now; publication fails otherwise.
-- Order the steps the way the mechanism actually runs, using `flowAfter`. That order is the explanation.
+- Order the steps the way the mechanism actually runs — the companion preserves your published order in flow mode and honors `flowAfter` dependencies. That order is the explanation.
 
 Still answer in the conversation. The walkthrough is not a replacement for the answer; it is how the user reads the code alongside it. Tell them it is ready.
 
@@ -46,25 +47,27 @@ Skip it for questions that point at no code: how to configure something, what to
 Use `inspect_branch_diff` followed by `publish_branch_walkthrough` when the user asks to explain the current branch's changes or clicks **Explain Current Branch** in the editor.
 
 - No `begin_task` and no baseline.
-- Call `inspect_branch_diff` first to see the merge base, commit subjects, changed files, line counts, and exact changed hunks.
+- Call `inspect_branch_diff` first to see the merge base, commit subjects, changed files, line counts, and exact changed hunks. Then trace the real callers and entry points of the core added/modified symbols (even if the caller files were untouched).
 - **Lead with a visual-first overview (no walls of text).** Fill `overview`:
   - `problem`: 1 concise sentence stating what requirement or defect this branch solves.
   - `design`: 2 to 3 short bullet lines summarizing core design decisions; express component relationships in `diagram` instead of long paragraphs.
-  - `diagram`: 4 to 8 high-level nodes with short `detail` captions, directional edges carrying short verb `label`s, and `stepId` links so clicking any node jumps straight to its chapter or code block.
+  - `diagram`: 4 to 8 high-level nodes with short `detail` captions, directional edges carrying short verb `label`s, and `stepId` links matching your top-level narrative order so clicking any node jumps straight to its chapter or code block.
   - `takeaways`: 2 to 4 crisp one-line invariants, trade-offs, or review focus points.
-- **Stay strictly on the core narrative.** Focus on the key design and logic blocks (typically 3 to 5 conceptual chapters and 6 to 15 core code steps). Skip boilerplate, repetitive imports, formatting, lockfiles, and mechanical glue—the companion records omitted hunks automatically for on-demand inspection.
-- Use conceptual chapter parents (omit `path`, `startLine`, `endLine`, and set `role: "chapter"`) to organize the story by design stage rather than file order.
+- **Entry-first, caller-before-callee narrative.** Never start with a low-level helper, sizing routine, or internal data structure before showing where and when it is invoked. Include the real caller or trigger first (even if unchanged, as `role: "entry"` or `role: "context"`), and provide a one-sentence `transition` bridge on every step connecting it to the previous block or caller (with clickable `path/to/file:line` citations).
+- **Stay strictly on the core narrative.** Focus on the key design and logic blocks (typically 3 to 5 top-level spine steps or conceptual chapters and 6 to 15 core code steps). Skip boilerplate, repetitive imports, formatting, lockfiles, and mechanical glue—the companion records omitted hunks automatically for on-demand inspection.
+- Prefer anchoring a top-level parent to a real dispatcher/entry function when one exists, or use conceptual chapter parents (omit `path`, `startLine`, `endLine`, and set `role: "chapter"`) when a stage spans files without a single spine.
 - Assign each code step a `role` (`entry`, `core`, `data`, `wiring`, `guard`, `test`, or `context`) so the reader always knows how the snippet maps back to the overall design.
 
 ## Structuring the walkthrough
 
 A reader should meet a handful of chapters and steps, not a list of fifty. Give the walkthrough **3 to 7 top-level steps** (3 to 5 conceptual chapters for branch walkthroughs) that carry the overall flow, then detail each one with children that name it in `parentId`.
 
-- **Decompose before you write.** Decide the top level first — the design stages a colleague would sketch on a whiteboard — then fill each one in. A flat list published in the order you happened to edit is the thing this replaces.
+- **Decompose before you write, entry first.** Decide the top level first — following the real execution spine from trigger/caller down into callees — then fill each one in. Never start from helper definitions in file/diff order; the companion preserves your published narrative order in flow mode.
 - **A top-level step must stand alone.** Someone who reads only the overview and top level should understand what the branch or task did, or how the mechanism works, without opening a child.
 - **Two levels suits most work.** Nest deeper only where a child genuinely decomposes again. Depth is capped at eight, which is a guard, not a target.
-- **Conceptual chapters need no fake anchor.** A parent step that groups child steps across files may omit `path`, `startLine`, and `endLine` with `role: "chapter"`.
-- **Or anchor a parent to a real dispatcher.** When a parent genuinely maps to one entry point or dispatcher, give it a range like any other step, or omit `startLine` and `endLine` to inherit the block of its first child in the same file.
+- **Anchor a parent to a real dispatcher when one exists.** When a stage maps to one entry point or spine caller, anchor the parent directly to that block (or omit `startLine` and `endLine` to inherit its first child's block in the same file) and place its callees as children.
+- **Use conceptual chapters when a stage spans multiple files.** A parent step that groups child steps across files with no single spine may omit `path`, `startLine`, and `endLine` with `role: "chapter"`, and its first child should show the entry or call site.
+- **Bridge every step with `transition`.** Give every step a concise one-sentence `transition` naming how control or data reaches this block from the previous step or call site (using `path/to/file:line` when citing a caller).
 - **`flowAfter` names siblings only.** Execution order is a property of one level; a predecessor with a different parent is rejected.
 
 ## Choosing the code block

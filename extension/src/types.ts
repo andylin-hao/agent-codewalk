@@ -116,6 +116,8 @@ export interface WalkthroughStep {
   /** Workspace-relative file path. Absent on conceptual chapter steps. */
   readonly path?: string;
   readonly title: string;
+  /** One-sentence bridge explaining how control or data arrives here from the previous step or caller. */
+  readonly transition?: string;
   readonly explanation: string;
   readonly changeKind: ChangeKind;
   /** Code anchor. Absent on conceptual chapter steps. */
@@ -219,6 +221,16 @@ export interface InlineDiffLine {
 export interface StepBreadcrumb {
   readonly id: string;
   readonly title: string;
+}
+
+/** Adjacent step link rendered in step-to-step bridge and next-step preview bars. */
+export interface StepLink {
+  readonly id: string;
+  readonly title: string;
+  readonly path?: string;
+  readonly startLine?: number;
+  readonly role?: StepRole;
+  readonly conceptual: boolean;
 }
 
 /** Direct child step summary rendered inside a conceptual chapter card. */
@@ -354,6 +366,8 @@ export interface ViewState {
   readonly agent?: AgentKind;
   readonly mode: ExplanationMode;
   readonly step?: WalkthroughStep;
+  readonly prevStep?: StepLink;
+  readonly nextStep?: StepLink;
   readonly stepNumber: number;
   readonly stepCount: number;
   readonly breadcrumbs: readonly StepBreadcrumb[];
