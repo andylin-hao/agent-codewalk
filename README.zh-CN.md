@@ -204,6 +204,8 @@ Agent CodeWalk 采用本地优先（local-first）设计：
 | --- | --- | --- |
 | `agentCodeWalk.trigger` | `manual` | 默认按需触发且空闲零 hook 开销（`manual`），或每次改动后自动发布（`auto`） |
 | `agentCodeWalk.preferredAgent` | `auto` | 一键分支讲解与追问优先使用的本机 Agent CLI（`auto`、`claude-code`、`codex`、`opencode`、`antigravity`） |
+| `agentCodeWalk.reasoningEffort` | `default` | 思考深度（`default`、`low`、`medium`、`high`、`xhigh`、`max`），支持 Antigravity、Claude Code、Codex，也可在侧边栏顶部随时切换 |
+| `agentCodeWalk.timeoutSeconds` | `0` | 本机 CLI 无输出超时秒数（`0` 表示不限时，深度思考不会超时；可随时点取消） |
 | `agentCodeWalk.branchWalkthroughStyle` | `core` | 分支讲解默认视角：`core`（核心脉络）、`review`（深度 Review）或 `onboarding`（新人导读） |
 | `agentCodeWalk.initialDepth` | `1` | 第一次打开时，流程图默认展开的层数 |
 | `agentCodeWalk.notifyOnPublish` | `true` | 收到新的代码走读时是否显示通知 |

@@ -8,13 +8,14 @@ import type {
   BranchWalkthroughStyle,
   LocalCliAgent,
   PreferredAgent,
+  ReasoningEffort,
   ThreadMessage,
   Walkthrough,
   WalkthroughStep,
 } from "./types.js";
 
-const BRANCH_TIMEOUT_MILLISECONDS = 600_000;
-const QUESTION_TIMEOUT_MILLISECONDS = 120_000;
+/** Default timeout (0 = no automatic timeout; rely on natural completion or user cancel). */
+const DEFAULT_TIMEOUT_MILLISECONDS = 0;
 
 /** Structured live progress emitted while a local agent CLI is running. */
 export interface AgentProgressUpdate {
@@ -148,6 +149,7 @@ export function buildCliInvocation(
   mode: "walkthrough" | "question",
   prompt: string,
   codexOutputFile?: string,
+  effort: ReasoningEffort = "default",
 ): { readonly command: string; readonly args: readonly string[]; readonly stdinText?: string } {
   switch (agent) {
     case "claude-code": {
@@ -155,25 +157,33 @@ export function buildCliInvocation(
         mode === "walkthrough"
           ? "Read,Glob,Grep,mcp__agent-codewalk__inspect_branch_diff,mcp__agent-codewalk__publish_branch_walkthrough,mcp__agent-codewalk__publish_explanation"
           : "Read,Glob,Grep";
+      const args = [
+        "-p",
+        "--verbose",
+        "--output-format",
+        "stream-json",
+        "--permission-mode",
+        "dontAsk",
+        "--allowedTools",
+        allowed,
+        "--disallowedTools",
+        "Edit,Write,NotebookEdit,Bash",
+      ];
+      if (effort !== "default") {
+        args.push("--effort", effort);
+      }
       return {
         command: "claude",
-        args: [
-          "-p",
-          "--verbose",
-          "--output-format",
-          "stream-json",
-          "--permission-mode",
-          "dontAsk",
-          "--allowedTools",
-          allowed,
-          "--disallowedTools",
-          "Edit,Write,NotebookEdit,Bash",
-        ],
+        args,
         stdinText: prompt,
       };
     }
     case "codex": {
       const args = ["exec", "--json", "-s", "read-only", "-C", workspaceRoot, "--color", "never"];
+      if (effort !== "default") {
+        const codexEffort = effort === "max" ? "xhigh" : effort;
+        args.push("-c", `model_reasoning_effort="${codexEffort}"`);
+      }
       if (mode === "question") {
         args.push("--ephemeral");
       }
@@ -197,18 +207,14 @@ export function buildCliInvocation(
         mode === "walkthrough"
           ? { allow: ["mcp(agent-codewalk/*)"], deny: ["write_file(*)", "command(*)"] }
           : { deny: ["write_file(*)", "command(*)"] };
+      const args = ["--output-format", "stream-json"];
+      if (effort !== "default") {
+        args.push("--effort", effort);
+      }
+      args.push("--settings", JSON.stringify({ permissions }), "-p", prompt);
       return {
         command: "agy",
-        args: [
-          "--output-format",
-          "stream-json",
-          "--effort",
-          mode === "walkthrough" ? "medium" : "low",
-          "--settings",
-          JSON.stringify({ permissions }),
-          "-p",
-          prompt,
-        ],
+        args,
       };
     }
   }
@@ -375,7 +381,11 @@ export function buildQuestionPrompt(options: QuestionPromptOptions): string {
 /** Runs a local agent CLI to generate and publish a branch walkthrough via MCP. */
 export async function runBranchWalkthrough(
   workspaceRoot: string,
-  options: Omit<BranchPromptOptions, "agent"> & { readonly preferredAgent: PreferredAgent },
+  options: Omit<BranchPromptOptions, "agent"> & {
+    readonly preferredAgent: PreferredAgent;
+    readonly effort?: ReasoningEffort;
+    readonly timeoutMs?: number;
+  },
   deps: {
     readonly checkExists?: ExecutableChecker;
     readonly execute?: CliExecutor;
@@ -395,7 +405,8 @@ export async function runBranchWalkthrough(
   return executeWithAgent(agent, workspaceRoot, "walkthrough", prompt, {
     execute,
     language: options.language,
-    timeoutMs: BRANCH_TIMEOUT_MILLISECONDS,
+    effort: options.effort ?? "default",
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MILLISECONDS,
     ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     ...(deps.onOutput === undefined ? {} : { onOutput: deps.onOutput }),
     ...(deps.onProgress === undefined ? {} : { onProgress: deps.onProgress }),
@@ -405,7 +416,11 @@ export async function runBranchWalkthrough(
 /** Runs a strictly read-only local agent CLI turn to answer a follow-up question. */
 export async function runFollowUpQuestion(
   workspaceRoot: string,
-  options: QuestionPromptOptions & { readonly preferredAgent: PreferredAgent },
+  options: QuestionPromptOptions & {
+    readonly preferredAgent: PreferredAgent;
+    readonly effort?: ReasoningEffort;
+    readonly timeoutMs?: number;
+  },
   deps: {
     readonly checkExists?: ExecutableChecker;
     readonly execute?: CliExecutor;
@@ -423,7 +438,8 @@ export async function runFollowUpQuestion(
   return executeWithAgent(agent, workspaceRoot, "question", prompt, {
     execute,
     language: options.language,
-    timeoutMs: QUESTION_TIMEOUT_MILLISECONDS,
+    effort: options.effort ?? "default",
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MILLISECONDS,
     ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     ...(deps.onOutput === undefined ? {} : { onOutput: deps.onOutput }),
     ...(deps.onProgress === undefined ? {} : { onProgress: deps.onProgress }),
@@ -438,6 +454,7 @@ async function executeWithAgent(
   options: {
     readonly execute: CliExecutor;
     readonly language: string;
+    readonly effort: ReasoningEffort;
     readonly timeoutMs: number;
     readonly signal?: AbortSignal;
     readonly onOutput?: (chunk: string) => void;
@@ -448,7 +465,14 @@ async function executeWithAgent(
     agent === "codex" && mode === "question"
       ? path.join(os.tmpdir(), `agent-codewalk-answer-${randomUUID()}.txt`)
       : undefined;
-  const invocation = buildCliInvocation(agent, workspaceRoot, mode, prompt, codexOutputFile);
+  const invocation = buildCliInvocation(
+    agent,
+    workspaceRoot,
+    mode,
+    prompt,
+    codexOutputFile,
+    options.effort,
+  );
   const tracker = createAgentStreamTracker(
     agent,
     workspaceRoot,
@@ -814,7 +838,13 @@ export async function defaultExecutableExists(name: string): Promise<boolean> {
   return false;
 }
 
-/** Default child-process executor with abort and timeout cleanup. */
+/**
+ * Default child-process executor with abort and optional inactivity-timeout cleanup.
+ *
+ * When `timeoutMs <= 0`, no automatic timeout is enforced so deep reasoning runs finish
+ * undisturbed until exit or explicit cancellation. When `timeoutMs > 0`, the timer resets
+ * on every stdout/stderr chunk so an actively streaming agent is never killed mid-flight.
+ */
 export function defaultCliExecutor(input: CliExecutionInput): Promise<CliExecutionResult> {
   return new Promise((resolve, reject) => {
     if (input.signal?.aborted === true) {
@@ -828,15 +858,40 @@ export function defaultCliExecutor(input: CliExecutionInput): Promise<CliExecuti
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+
+    const clearTimer = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
 
     const finish = (callback: () => void): void => {
       if (settled) {
         return;
       }
       settled = true;
-      clearTimeout(timer);
+      clearTimer();
       input.signal?.removeEventListener("abort", onAbort);
       callback();
+    };
+
+    const armInactivityTimer = (): void => {
+      if (input.timeoutMs <= 0) {
+        return;
+      }
+      clearTimer();
+      timer = setTimeout(() => {
+        child.kill("SIGTERM");
+        finish(() =>
+          reject(
+            new Error(
+              `${input.command} became inactive for ${String(Math.round(input.timeoutMs / 1000))}s.`,
+            ),
+          ),
+        );
+      }, input.timeoutMs);
     };
 
     const onAbort = (): void => {
@@ -844,22 +899,18 @@ export function defaultCliExecutor(input: CliExecutionInput): Promise<CliExecuti
       finish(() => reject(new Error("Operation canceled.")));
     };
 
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      finish(() =>
-        reject(new Error(`${input.command} timed out after ${String(Math.round(input.timeoutMs / 1000))}s.`)),
-      );
-    }, input.timeoutMs);
-
+    armInactivityTimer();
     input.signal?.addEventListener("abort", onAbort, { once: true });
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      armInactivityTimer();
       stdout += chunk;
       input.onOutput?.(chunk);
     });
     child.stderr.on("data", (chunk: string) => {
+      armInactivityTimer();
       stderr += chunk;
     });
     child.on("error", (error) => {

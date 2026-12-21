@@ -47,6 +47,7 @@ import type {
   InlineDiffLine,
   LocalCliAgent,
   PreferredAgent,
+  ReasoningEffort,
   SessionSummary,
   StepBreadcrumb,
   StepGraph,
@@ -88,7 +89,11 @@ export interface PlayerDependencies {
   readonly listAgents?: () => Promise<readonly LocalCliAgent[]>;
   readonly runBranch?: (
     workspaceRoot: string,
-    options: Omit<BranchPromptOptions, "agent"> & { readonly preferredAgent: PreferredAgent },
+    options: Omit<BranchPromptOptions, "agent"> & {
+      readonly preferredAgent: PreferredAgent;
+      readonly effort?: ReasoningEffort;
+      readonly timeoutMs?: number;
+    },
     callbacks: {
       readonly signal: AbortSignal;
       readonly onAgentSelected: (agent: LocalCliAgent) => void;
@@ -97,7 +102,11 @@ export interface PlayerDependencies {
   ) => Promise<AgentRunResult>;
   readonly runQuestion?: (
     workspaceRoot: string,
-    options: QuestionPromptOptions & { readonly preferredAgent: PreferredAgent },
+    options: QuestionPromptOptions & {
+      readonly preferredAgent: PreferredAgent;
+      readonly effort?: ReasoningEffort;
+      readonly timeoutMs?: number;
+    },
     callbacks: {
       readonly signal: AbortSignal;
       readonly onProgress: (update: AgentProgressUpdate) => void;
@@ -195,6 +204,19 @@ export class WalkthroughPlayer implements vscode.Disposable {
     await vscode.workspace
       .getConfiguration("agentCodeWalk")
       .update("preferredAgent", agent, vscode.ConfigurationTarget.Global);
+    this.emit();
+  }
+
+  /** Persists the user's chosen reasoning effort level and updates the sidebar immediately. */
+  public async setReasoningEffort(effort: ReasoningEffort): Promise<void> {
+    await vscode.workspace
+      .getConfiguration("agentCodeWalk")
+      .update("reasoningEffort", effort, vscode.ConfigurationTarget.Global);
+    this.emit();
+  }
+
+  /** Re-emits sidebar state after user configuration changes outside the webview. */
+  public syncConfiguration(): void {
     this.emit();
   }
 
@@ -519,6 +541,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const includeWorkingTree = options.includeWorkingTree ?? true;
     const style = options.style ?? configuredBranchStyle();
     const preferredAgent = configuredPreferredAgent();
+    const effort = configuredReasoningEffort();
+    const timeoutMs = configuredTimeoutMs();
     const language = vscode.env.language;
     const beforeIds = new Set(this.sessions.map((session) => session.walkthrough.id));
     const controller = new AbortController();
@@ -526,6 +550,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.generation = {
       running: true,
       stage: messagesFor(language).generatingTitle,
+      effort,
       ...(baseRef === undefined ? {} : { baseRef }),
       startedAt: Date.now(),
       filesRead: 0,
@@ -548,6 +573,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
           style,
           language,
           preferredAgent,
+          effort,
+          timeoutMs,
         },
         {
           signal: controller.signal,
@@ -698,6 +725,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
           question,
           language: vscode.env.language,
           preferredAgent: configuredPreferredAgent(),
+          effort: configuredReasoningEffort(),
+          timeoutMs: configuredTimeoutMs(),
         },
         {
           signal: controller.signal,
@@ -880,6 +909,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
       excludedChanges: walkthrough?.excludedChanges ?? [],
       branchInfo: this.branchInfo,
       preferredAgent: configuredPreferredAgent(),
+      reasoningEffort: configuredReasoningEffort(),
       availableAgents: this.availableAgents.map((id) => ({
         id,
         label: agentDisplayName(id),
@@ -1180,6 +1210,32 @@ function configuredPreferredAgent(): PreferredAgent {
     return value;
   }
   return "auto";
+}
+
+function configuredReasoningEffort(): ReasoningEffort {
+  const value = vscode.workspace
+    .getConfiguration("agentCodeWalk")
+    .get<string>("reasoningEffort", "default");
+  if (
+    value === "low" ||
+    value === "medium" ||
+    value === "high" ||
+    value === "xhigh" ||
+    value === "max"
+  ) {
+    return value;
+  }
+  return "default";
+}
+
+function configuredTimeoutMs(): number {
+  const seconds = vscode.workspace
+    .getConfiguration("agentCodeWalk")
+    .get<number>("timeoutSeconds", 0);
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return 0;
+  }
+  return Math.round(seconds * 1000);
 }
 
 function configuredBranchStyle(): BranchWalkthroughStyle {

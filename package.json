@@ -1,6 +1,6 @@
 {
   "name": "agent-codewalk-workspace",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "private": true,
   "license": "MIT",
   "packageManager": "pnpm@10.15.0",

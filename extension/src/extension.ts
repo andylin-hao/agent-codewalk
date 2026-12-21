@@ -41,6 +41,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (event.affectsConfiguration("agentCodeWalk.preferredAgent")) {
         void player.refreshAvailableAgents();
       }
+      if (event.affectsConfiguration("agentCodeWalk.reasoningEffort")) {
+        player.syncConfiguration();
+      }
     }),
     output,
     player,

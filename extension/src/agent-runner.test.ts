@@ -67,38 +67,63 @@ describe("buildCliInvocation", () => {
     expect(claudeBranch.args).toContain("--verbose");
     expect(claudeBranch.args).toContain("stream-json");
     expect(claudeBranch.args).toContain("dontAsk");
+    expect(claudeBranch.args).not.toContain("--effort");
     expect(claudeBranch.args.join(" ")).toContain("publish_branch_walkthrough");
     expect(claudeBranch.stdinText).toBe("hi");
+
+    const claudeHigh = buildCliInvocation("claude-code", "/repo", "walkthrough", "hi", undefined, "high");
+    expect(claudeHigh.args.slice(-2)).toEqual(["--effort", "high"]);
 
     const claudeQa = buildCliInvocation("claude-code", "/repo", "question", "why?");
     expect(claudeQa.args.join(" ")).not.toContain("publish_branch_walkthrough");
 
-    const codexQa = buildCliInvocation("codex", "/repo", "question", "why?", "/tmp/out.txt");
+    const codexQa = buildCliInvocation("codex", "/repo", "question", "why?", "/tmp/out.txt", "max");
     expect(codexQa.command).toBe("codex");
     expect(codexQa.args).toContain("--json");
     expect(codexQa.args).toContain("read-only");
     expect(codexQa.args).toContain("--ephemeral");
+    expect(codexQa.args).toContain('model_reasoning_effort="xhigh"');
     expect(codexQa.args).toContain("/tmp/out.txt");
+
+    const codexMedium = buildCliInvocation("codex", "/repo", "walkthrough", "go", undefined, "medium");
+    expect(codexMedium.args).toContain('model_reasoning_effort="medium"');
 
     const opencode = buildCliInvocation("opencode", "/repo", "walkthrough", "go");
     expect(opencode.command).toBe("opencode");
     expect(opencode.args).toEqual(["run", "--format", "default", "go"]);
 
-    const agyBranch = buildCliInvocation("antigravity", "/repo", "walkthrough", "walk branch");
-    expect(agyBranch.command).toBe("agy");
-    expect(agyBranch.args).toEqual([
+    const agyDefault = buildCliInvocation("antigravity", "/repo", "walkthrough", "walk branch");
+    expect(agyDefault.command).toBe("agy");
+    expect(agyDefault.args).toEqual([
       "--output-format",
       "stream-json",
-      "--effort",
-      "medium",
       "--settings",
       '{"permissions":{"allow":["mcp(agent-codewalk/*)"],"deny":["write_file(*)","command(*)"]}}',
       "-p",
       "walk branch",
     ]);
-    expect(agyBranch.stdinText).toBeUndefined();
+    expect(agyDefault.stdinText).toBeUndefined();
 
-    const agyQa = buildCliInvocation("antigravity", "/repo", "question", "why?");
+    const agyXhigh = buildCliInvocation(
+      "antigravity",
+      "/repo",
+      "walkthrough",
+      "walk branch",
+      undefined,
+      "xhigh",
+    );
+    expect(agyXhigh.args).toEqual([
+      "--output-format",
+      "stream-json",
+      "--effort",
+      "xhigh",
+      "--settings",
+      '{"permissions":{"allow":["mcp(agent-codewalk/*)"],"deny":["write_file(*)","command(*)"]}}',
+      "-p",
+      "walk branch",
+    ]);
+
+    const agyQa = buildCliInvocation("antigravity", "/repo", "question", "why?", undefined, "low");
     expect(agyQa.command).toBe("agy");
     expect(agyQa.args).toEqual([
       "--output-format",
@@ -501,6 +526,28 @@ describe("runBranchWalkthrough & runFollowUpQuestion", () => {
     setTimeout(() => runningController.abort(), 30);
     await expect(aborting).rejects.toThrow(/canceled/u);
 
+    // Unlimited timeout (0) waits until exit without aborting deep thinking.
+    const unlimited = await defaultCliExecutor({
+      command: process.execPath,
+      args: ["-e", "setTimeout(() => process.stdout.write('deep-ok'), 40)"],
+      cwd: os.tmpdir(),
+      timeoutMs: 0,
+    });
+    expect(unlimited.exitCode).toBe(0);
+    expect(unlimited.stdout).toBe("deep-ok");
+
+    // Inactivity timeout resets while output keeps streaming, and only triggers on silence.
+    const streaming = await defaultCliExecutor({
+      command: process.execPath,
+      args: [
+        "-e",
+        "process.stdout.write('x'); let i = 1; const t = setInterval(() => { process.stdout.write('x'); if (++i === 4) { clearInterval(t); } }, 80);",
+      ],
+      cwd: os.tmpdir(),
+      timeoutMs: 220,
+    });
+    expect(streaming.stdout).toBe("xxxx");
+
     await expect(
       defaultCliExecutor({
         command: process.execPath,
@@ -508,7 +555,7 @@ describe("runBranchWalkthrough & runFollowUpQuestion", () => {
         cwd: os.tmpdir(),
         timeoutMs: 40,
       }),
-    ).rejects.toThrow(/timed out/u);
+    ).rejects.toThrow(/inactive/u);
 
     expect(await defaultExecutableExists("definitely-not-a-real-binary-xyz")).toBe(false);
     expect(await defaultExecutableExists(path.basename(process.execPath, ".exe"))).toBe(true);

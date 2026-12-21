@@ -81,6 +81,7 @@ function emptyState(overrides: Partial<ViewState> = {}): ViewState {
     excludedChanges: [],
     branchInfo: EMPTY_BRANCH_INFO,
     preferredAgent: "auto",
+    reasoningEffort: "default",
     availableAgents: [],
     generation: { running: false },
     ask: { running: false },
@@ -125,6 +126,9 @@ describe("activate", () => {
 
     mockState.configuration.set("agentCodeWalk.preferredAgent", "antigravity");
     fireConfigurationChange("agentCodeWalk.preferredAgent");
+
+    mockState.configuration.set("agentCodeWalk.reasoningEffort", "high");
+    fireConfigurationChange("agentCodeWalk.reasoningEffort");
   });
 
   it("ignores a change to an unrelated setting", async () => {

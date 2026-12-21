@@ -278,6 +278,8 @@ restart an active session to change how it behaves.
 | --- | --- | --- |
 | `agentCodeWalk.trigger` | `manual` | On-demand walkthroughs with zero idle hook overhead (`manual`), or automatic after every code change (`auto`) |
 | `agentCodeWalk.preferredAgent` | `auto` | Local agent CLI used for one-click branch walkthroughs and follow-up Q&A (`auto`, `claude-code`, `codex`, `opencode`, `antigravity`) |
+| `agentCodeWalk.reasoningEffort` | `default` | Reasoning effort level (`default`, `low`, `medium`, `high`, `xhigh`, `max`) passed to Antigravity, Claude Code, and Codex; also switchable directly in the sidebar |
+| `agentCodeWalk.timeoutSeconds` | `0` | Optional inactivity timeout in seconds (`0` disables timeouts so deep thinking never times out; cancel anytime from the sidebar) |
 | `agentCodeWalk.branchWalkthroughStyle` | `core` | Default branch narrative style: `core`, `review`, or `onboarding` |
 | `agentCodeWalk.initialDepth` | `1` | Number of nested levels expanded when a walkthrough opens |
 | `agentCodeWalk.notifyOnPublish` | `true` | Show a notification when a new walkthrough arrives |

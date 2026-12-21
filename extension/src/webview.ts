@@ -6,7 +6,7 @@ import { type Messages, messagesFor } from "./i18n.js";
 import { VERSION } from "./installer.js";
 import type { WalkthroughPlayer } from "./player.js";
 import { OVERVIEW_TARGET_ID } from "./threads.js";
-import type { ExplanationMode, PreferredAgent, ViewState } from "./types.js";
+import type { ExplanationMode, PreferredAgent, ReasoningEffort, ViewState } from "./types.js";
 
 type ViewMessage =
   | { readonly type: "next" }
@@ -29,6 +29,7 @@ type ViewMessage =
   | { readonly type: "activateStep"; readonly stepId: string }
   | { readonly type: "setMode"; readonly mode: ExplanationMode }
   | { readonly type: "setPreferredAgent"; readonly agent: PreferredAgent }
+  | { readonly type: "setReasoningEffort"; readonly effort: ReasoningEffort }
   | {
       readonly type: "openFile";
       readonly path: string;
@@ -113,6 +114,9 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
         break;
       case "setPreferredAgent":
         await this.player.setPreferredAgent(message.agent);
+        break;
+      case "setReasoningEffort":
+        await this.player.setReasoningEffort(message.effort);
         break;
       case "showDiff":
         await this.player.showDiff();
@@ -201,6 +205,9 @@ export function parseMessage(value: unknown): ViewMessage {
   if (type === "setPreferredAgent" && "agent" in value && isPreferredAgent(value.agent)) {
     return { type, agent: value.agent };
   }
+  if (type === "setReasoningEffort" && "effort" in value && isReasoningEffort(value.effort)) {
+    return { type, effort: value.effort };
+  }
   if (type === "openFile" && hasText(value, "path") && hasPositiveInteger(value, "startLine")) {
     const endLine = hasPositiveInteger(value, "endLine") ? value.endLine : undefined;
     return {
@@ -233,6 +240,17 @@ function isPreferredAgent(value: unknown): value is PreferredAgent {
     value === "codex" ||
     value === "opencode" ||
     value === "antigravity"
+  );
+}
+
+function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return (
+    value === "default" ||
+    value === "low" ||
+    value === "medium" ||
+    value === "high" ||
+    value === "xhigh" ||
+    value === "max"
   );
 }
 
@@ -295,9 +313,15 @@ export function html(messages: Messages = messagesFor("en")): string {
       <span id="branch-pill" class="branch-pill muted"></span>
       <span id="branch-dirty" class="dirty-pill" hidden></span>
     </div>
-    <div class="agent-row">
-      <label class="agent-label" for="agent-select">${escapeHtml(messages.agentLabel)}</label>
-      <select id="agent-select" class="agent-select" aria-label="${escapeHtml(messages.agentLabel)}"></select>
+    <div class="cli-controls">
+      <div class="cli-field">
+        <label class="agent-label" for="agent-select">${escapeHtml(messages.agentLabel)}</label>
+        <select id="agent-select" class="agent-select" aria-label="${escapeHtml(messages.agentLabel)}"></select>
+      </div>
+      <div class="cli-field">
+        <label class="agent-label" for="effort-select">${escapeHtml(messages.effortLabel)}</label>
+        <select id="effort-select" class="agent-select" aria-label="${escapeHtml(messages.effortLabel)}"></select>
+      </div>
     </div>
     <div class="branch-actions">
       <button id="explain-branch" class="primary" type="button">${escapeHtml(messages.explainBranch)}</button>
@@ -512,9 +536,10 @@ function styles(): string {
     .branch-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; font-size: .82em; }
     .branch-pill { font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
     .dirty-pill { font-size: .85em; padding: 1px 6px; border-radius: 8px; color: var(--vscode-editorWarning-foreground); border: 1px solid currentColor; white-space: nowrap; }
-    .agent-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: .82em; }
+    .cli-controls { display: grid; grid-template-columns: 1.35fr 1fr; gap: 6px; margin-bottom: 6px; font-size: .82em; }
+    .cli-field { display: flex; align-items: center; gap: 4px; min-width: 0; }
     .agent-label { color: var(--vscode-descriptionForeground); white-space: nowrap; }
-    .agent-select { flex: 1; min-width: 0; font-size: 1em; padding: 2px 6px; }
+    .agent-select { flex: 1; min-width: 0; font-size: 1em; padding: 2px 5px; }
     .branch-actions { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
     .generation-box { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
     .generation-row { display: flex; align-items: center; gap: 8px; font-size: .85em; }
@@ -790,6 +815,9 @@ function script(): string {
     byId('agent-select').addEventListener('change', (event) => {
       send('setPreferredAgent', { agent: event.target.value });
     });
+    byId('effort-select').addEventListener('change', (event) => {
+      send('setReasoningEffort', { effort: event.target.value });
+    });
     byId('tab-overview').addEventListener('click', () => send('showOverview'));
     byId('tab-step').addEventListener('click', () => send('startReading'));
     byId('start-reading').addEventListener('click', () => send('startReading'));
@@ -1001,12 +1029,16 @@ function script(): string {
       byId('explain-branch').disabled = Boolean(gen.running) || !info.isGitRepo;
       byId('choose-base').disabled = Boolean(gen.running) || !info.isGitRepo;
       renderAgentSelector(Boolean(gen.running));
+      renderEffortSelector(Boolean(gen.running));
       byId('generation-box').hidden = !gen.running;
       if (gen.running) {
         text('generation-stage', gen.stage || MESSAGES.generatingTitle);
         text('generation-elapsed', formatElapsed(gen.startedAt));
         const metaParts = [];
         if (gen.agent) metaParts.push(agentLabel(gen.agent));
+        if (gen.effort && gen.effort !== 'default') {
+          metaParts.push(MESSAGES.effortLabel + ': ' + (MESSAGES.efforts[gen.effort] || gen.effort));
+        }
         if (gen.filesRead > 0) metaParts.push(format(MESSAGES.generatingMetaFiles, gen.filesRead));
         if (gen.turns > 0) metaParts.push(format(MESSAGES.generatingMetaTurns, gen.turns));
         const metaEl = byId('generation-meta');
@@ -1091,6 +1123,20 @@ function script(): string {
       }
       select.replaceChildren.apply(select, options);
       select.value = preferred;
+      select.disabled = disabled;
+    }
+
+    function renderEffortSelector(disabled) {
+      const select = byId('effort-select');
+      const current = state.reasoningEffort || 'default';
+      const levels = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
+      select.replaceChildren.apply(select, levels.map((level) => {
+        const opt = document.createElement('option');
+        opt.value = level;
+        opt.textContent = (MESSAGES.efforts && MESSAGES.efforts[level]) || level;
+        return opt;
+      }));
+      select.value = current;
       select.disabled = disabled;
     }
 

@@ -962,6 +962,12 @@ describe("WalkthroughPlayer", () => {
     expect(customPlayer.getState().preferredAgent).toBe("antigravity");
     expect(mockState.configuration.get("agentCodeWalk.preferredAgent")).toBe("antigravity");
 
+    await customPlayer.setReasoningEffort("xhigh");
+    expect(customPlayer.getState().reasoningEffort).toBe("xhigh");
+    expect(mockState.configuration.get("agentCodeWalk.reasoningEffort")).toBe("xhigh");
+    mockState.configuration.set("agentCodeWalk.timeoutSeconds", 180);
+    customPlayer.syncConfiguration();
+
     await customPlayer.explainCurrentBranch({ baseRef: "main" });
     expect(customPlayer.getState().activeSessionId).toBe("generated-branch");
     expect(customPlayer.getState().panel).toBe("overview");

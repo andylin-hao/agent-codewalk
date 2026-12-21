@@ -4,6 +4,19 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.3
+
+### Adjustable reasoning effort and no-timeout deep thinking
+
+- Add an **Effort** (`default`, `low`, `medium`, `high`, `xhigh`, `max`) dropdown right
+  next to the sidebar **Agent** selector, persisted to `agentCodeWalk.reasoningEffort` and
+  forwarded to Antigravity (`--effort`), Claude Code (`--effort`), and Codex
+  (`-c model_reasoning_effort=...`).
+- Add `agentCodeWalk.timeoutSeconds` defaulting to `0` (no automatic timeout) so deep
+  reasoning runs (`high`/`xhigh`/`max`) never time out while you monitor live streaming
+  progress or click **Cancel**; setting a positive value enforces a resetting inactivity
+  timeout refreshed on every stdout/stderr chunk.
+
 ## 0.9.2
 
 ### Sidebar agent switcher, live progress, and faster Antigravity runs

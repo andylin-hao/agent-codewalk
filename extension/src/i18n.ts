@@ -1,4 +1,4 @@
-import type { ChangeKind, StepRole } from "./types.js";
+import type { ChangeKind, ReasoningEffort, StepRole } from "./types.js";
 
 // User-visible strings for the walkthrough view.
 //
@@ -16,6 +16,8 @@ export interface Messages {
   readonly agentAuto: string;
   readonly agentAutoNone: string;
   readonly agentMissingSuffix: string;
+  readonly effortLabel: string;
+  readonly efforts: Readonly<Record<ReasoningEffort, string>>;
   readonly generatingTitle: string;
   readonly generatingMetaFiles: string;
   readonly generatingMetaTurns: string;
@@ -106,6 +108,15 @@ const english: Messages = {
   agentAuto: "Auto ({0})",
   agentAutoNone: "Auto (none found)",
   agentMissingSuffix: "{0} (not found)",
+  effortLabel: "Effort",
+  efforts: {
+    default: "Default",
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    xhigh: "XHigh",
+    max: "Max",
+  },
   generatingTitle: "Analyzing branch diff and writing walkthrough…",
   generatingMetaFiles: "{0} file(s) read",
   generatingMetaTurns: "turn {0}",
@@ -221,6 +232,15 @@ const simplifiedChinese: Messages = {
   agentAuto: "自动（{0}）",
   agentAutoNone: "自动（未检测到）",
   agentMissingSuffix: "{0}（未检测到）",
+  effortLabel: "思考",
+  efforts: {
+    default: "默认",
+    low: "低",
+    medium: "中",
+    high: "高",
+    xhigh: "极高",
+    max: "最大",
+  },
   generatingTitle: "正在分析分支 Diff 并生成脉络讲解…",
   generatingMetaFiles: "已读 {0} 个文件",
   generatingMetaTurns: "第 {0} 轮",

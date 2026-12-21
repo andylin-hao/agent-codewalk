@@ -6,6 +6,9 @@ export type LocalCliAgent = "claude-code" | "codex" | "opencode" | "antigravity"
 /** User preference for choosing a local agent CLI. */
 export type PreferredAgent = "auto" | LocalCliAgent;
 
+/** Reasoning effort level passed to local CLIs that support it. */
+export type ReasoningEffort = "default" | "low" | "medium" | "high" | "xhigh" | "max";
+
 /** One detected local CLI agent offered in the sidebar selector. */
 export interface LocalAgentOption {
   readonly id: LocalCliAgent;
@@ -246,6 +249,7 @@ export interface GenerationStatus {
   readonly running: boolean;
   readonly stage?: string;
   readonly agent?: LocalCliAgent;
+  readonly effort?: ReasoningEffort;
   readonly baseRef?: string;
   readonly startedAt?: number;
   readonly filesRead?: number;
@@ -362,6 +366,7 @@ export interface ViewState {
   readonly excludedChanges: readonly ExcludedChange[];
   readonly branchInfo: BranchInfo;
   readonly preferredAgent: PreferredAgent;
+  readonly reasoningEffort: ReasoningEffort;
   readonly availableAgents: readonly LocalAgentOption[];
   readonly generation: GenerationStatus;
   readonly ask: AskStatus;

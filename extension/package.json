@@ -2,7 +2,7 @@
   "name": "agent-codewalk",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "publisher": "agent-codewalk",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -424,6 +424,33 @@
             "%configuration.preferredAgent.antigravity%"
           ],
           "description": "%configuration.preferredAgent.description%"
+        },
+        "agentCodeWalk.reasoningEffort": {
+          "type": "string",
+          "enum": [
+            "default",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "default",
+          "enumDescriptions": [
+            "%configuration.reasoningEffort.default%",
+            "%configuration.reasoningEffort.low%",
+            "%configuration.reasoningEffort.medium%",
+            "%configuration.reasoningEffort.high%",
+            "%configuration.reasoningEffort.xhigh%",
+            "%configuration.reasoningEffort.max%"
+          ],
+          "description": "%configuration.reasoningEffort.description%"
+        },
+        "agentCodeWalk.timeoutSeconds": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "%configuration.timeoutSeconds.description%"
         },
         "agentCodeWalk.branchWalkthroughStyle": {
           "type": "string",

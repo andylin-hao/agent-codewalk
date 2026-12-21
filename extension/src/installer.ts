@@ -19,7 +19,7 @@ import { withFileTransaction } from "./file-transaction.js";
 
 const PRODUCT = "agent-codewalk";
 /** The release this extension ships, and the companion version it installs. */
-export const VERSION = "0.9.2";
+export const VERSION = "0.9.3";
 
 type AgentName = "Codex" | "Claude Code" | "OpenCode" | "Antigravity";
 

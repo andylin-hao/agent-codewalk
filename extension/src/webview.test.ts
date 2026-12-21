@@ -77,6 +77,16 @@ describe("parseMessage", () => {
     expect(parseMessage({ type: "setMode", mode })).toEqual({ type: "setMode", mode });
   });
 
+  it.each([["default"], ["low"], ["medium"], ["high"], ["xhigh"], ["max"]])(
+    "accepts reasoning effort %s",
+    (effort) => {
+      expect(parseMessage({ type: "setReasoningEffort", effort })).toEqual({
+        type: "setReasoningEffort",
+        effort,
+      });
+    },
+  );
+
   it.each([["auto"], ["claude-code"], ["codex"], ["opencode"], ["antigravity"]])(
     "accepts preferred agent %s",
     (agent) => {
@@ -105,6 +115,7 @@ describe("parseMessage", () => {
     ["the retired flow view", { type: "setMode", mode: "flow" }],
     ["a toggle without an identifier", { type: "toggleStep" }],
     ["an unsupported preferred agent", { type: "setPreferredAgent", agent: "gemini" }],
+    ["an unsupported reasoning effort", { type: "setReasoningEffort", effort: "turbo" }],
   ])("rejects %s", (_name, value) => {
     expect(() => parseMessage(value)).toThrow(/Unsupported Agent CodeWalk webview message/u);
   });
@@ -193,6 +204,7 @@ function createPlayerStub(): {
     activateStep: (id: string) => record(`activateStep:${id}`),
     setMode: (mode: string) => record(`setMode:${mode}`),
     setPreferredAgent: (agent: string) => record(`setPreferredAgent:${agent}`),
+    setReasoningEffort: (effort: string) => record(`setReasoningEffort:${effort}`),
     showDiff: () => record("showDiff"),
     showOverview: () => record("showOverview"),
     startReading: () => record("startReading"),
@@ -284,6 +296,7 @@ describe("WalkthroughViewProvider", () => {
     [{ type: "activateStep", stepId: "step" }, ["activateStep:step"]],
     [{ type: "setMode", mode: "graph" }, ["setMode:graph"]],
     [{ type: "setPreferredAgent", agent: "antigravity" }, ["setPreferredAgent:antigravity"]],
+    [{ type: "setReasoningEffort", effort: "xhigh" }, ["setReasoningEffort:xhigh"]],
     [{ type: "openFile", path: "src/a.ts", startLine: 5 }, ["openFile:src/a.ts:5"]],
     [{ type: "ask", targetId: "s1", question: "Why?" }, ["ask:s1:Why?"]],
     [{ type: "togglePin", targetId: "s1", messageId: "m1" }, ["pin:s1:m1"]],
@@ -344,6 +357,7 @@ describe("html", () => {
     for (const id of [
       "branch-bar",
       "agent-select",
+      "effort-select",
       "explain-branch",
       "choose-base",
       "generation-box",
