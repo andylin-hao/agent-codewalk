@@ -5,6 +5,11 @@ import type { ChangeKind, LanguagePreference, ReasoningEffort, StepRole } from "
 // VS Code localizes the manifest through package.nls files, but a webview renders its
 // own markup, so the sidebar needs its own table. Keys are grouped by where they appear.
 
+export interface TopicPreset {
+  readonly label: string;
+  readonly prompt: string;
+}
+
 export interface Messages {
   readonly emptyTitle: string;
   readonly emptyLead: string;
@@ -12,6 +17,10 @@ export interface Messages {
   readonly setupPrimary: string;
   readonly explainBranch: string;
   readonly chooseBase: string;
+  readonly explainTopicPlaceholder: string;
+  readonly explainTopicAction: string;
+  readonly explainTopicTitle: string;
+  readonly topicPresets: readonly TopicPreset[];
   readonly agentLabel: string;
   readonly agentAuto: string;
   readonly agentAutoNone: string;
@@ -95,6 +104,7 @@ export interface Messages {
   readonly userLabel: string;
   readonly assistantLabel: string;
   readonly noGitRepo: string;
+  readonly noWorkspace: string;
   readonly dirtyFiles: string;
   /** Badge text for a step, by what its highlight means. */
   readonly kinds: Readonly<Record<ChangeKind, string>>;
@@ -103,17 +113,30 @@ export interface Messages {
 }
 
 const english: Messages = {
-  emptyTitle: "Understand your branch clearly",
+  emptyTitle: "Understand your codebase and branch clearly",
   emptyLead:
-    "Generate a top-down core-narrative walkthrough of the current Git branch on demand — zero token overhead during normal coding.",
+    "Generate a visual, top-down walkthrough of the current Git branch or any codebase flow, feature, or module on demand — zero token overhead during normal coding.",
   emptySteps: [
     "Run <strong>Setup Agent Integrations</strong> once so your local agent loads Agent CodeWalk.",
-    "Click <strong>Explain Current Branch</strong> whenever you want a clear overview and block-by-block tour.",
+    "Click <strong>Explain Current Branch</strong>, or type a codebase flow, feature, or module above to generate a walkthrough.",
     "Ask follow-up questions directly on the overall design or any code block.",
   ],
   setupPrimary: "Set up agent integrations",
   explainBranch: "Explain current branch",
   chooseBase: "Choose base…",
+  explainTopicPlaceholder: "Explain codebase flow, feature, or module…",
+  explainTopicAction: "Explain",
+  explainTopicTitle: "Exploring codebase and writing walkthrough…",
+  topicPresets: [
+    {
+      label: "Whole codebase flow",
+      prompt: "Explain the overall architecture and end-to-end flow of this codebase",
+    },
+    {
+      label: "Core modules",
+      prompt: "Explain the core modules, their responsibilities, and how they interact",
+    },
+  ],
   agentLabel: "Agent",
   agentAuto: "Auto ({0})",
   agentAutoNone: "Auto (none found)",
@@ -209,8 +232,8 @@ const english: Messages = {
     "Who calls or depends on this?",
   ],
   overviewAskSuggestions: [
-    "What is the riskiest part of this branch?",
-    "What alternatives were avoided here?",
+    "What are the key invariants or riskiest edge cases here?",
+    "What design trade-offs or alternatives were considered?",
     "How do the modules interact end to end?",
   ],
   pinNote: "Pin",
@@ -220,6 +243,7 @@ const english: Messages = {
   userLabel: "You",
   assistantLabel: "Agent",
   noGitRepo: "Open a Git repository to explain a branch",
+  noWorkspace: "Open a workspace folder to explain code",
   dirtyFiles: "{0} uncommitted",
   kinds: {
     add: "added",
@@ -241,17 +265,30 @@ const english: Messages = {
 };
 
 const simplifiedChinese: Messages = {
-  emptyTitle: "清晰读懂当前分支代码",
+  emptyTitle: "清晰读懂代码库与分支逻辑",
   emptyLead:
-    "按需一键生成当前 Git 分支的「总体设计 + 核心代码脉络」讲解，日常写代码零额外 token 消耗。",
+    "按需生成当前 Git 分支，或整个代码库、任意功能/模块的「架构图 + 核心脉络」讲解，日常写代码零额外 token 消耗。",
   emptySteps: [
     "运行一次 <strong>配置 Agent 集成</strong>，让本机 Agent 加载 Agent CodeWalk。",
-    "需要看代码时点击上方 <strong>讲解当前分支</strong>，先看总体设计再逐块看核心逻辑。",
+    "点击上方 <strong>讲解当前分支</strong>，或在输入框直接描述想了解的整体流程、功能或模块。",
     "在总体设计或任意代码块下方随时输入问题对话追问。",
   ],
   setupPrimary: "配置 Agent 集成",
   explainBranch: "讲解当前分支",
   chooseBase: "切换基线…",
+  explainTopicPlaceholder: "输入想讲解的整体流程、功能、组件或模块…",
+  explainTopicAction: "讲解",
+  explainTopicTitle: "正在探索代码库并生成流程讲解…",
+  topicPresets: [
+    {
+      label: "整体架构与流程",
+      prompt: "讲解当前代码库的整体架构与端到端核心流程",
+    },
+    {
+      label: "核心模块关系",
+      prompt: "讲解当前代码库的核心模块职责与它们之间的交互链路",
+    },
+  ],
   agentLabel: "Agent",
   agentAuto: "自动（{0}）",
   agentAutoNone: "自动（未检测到）",
@@ -344,8 +381,8 @@ const simplifiedChinese: Messages = {
     "上下游还有哪些地方调用或依赖这里？",
   ],
   overviewAskSuggestions: [
-    "这个分支最需要重点 Review 的风险点是什么？",
-    "这套设计有没有其他替代方案，为什么没选？",
+    "这里最关键的不变量或边界风险是什么？",
+    "这套设计有哪些权衡或替代方案？",
     "端到端的数据或调用链路是怎样的？",
   ],
   pinNote: "钉选",
@@ -355,6 +392,7 @@ const simplifiedChinese: Messages = {
   userLabel: "我",
   assistantLabel: "Agent",
   noGitRepo: "打开 Git 仓库即可讲解当前分支",
+  noWorkspace: "请先打开工作区目录后再生成讲解",
   dirtyFiles: "{0} 处未提交",
   kinds: {
     add: "新增",

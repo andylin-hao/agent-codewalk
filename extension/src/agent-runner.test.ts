@@ -9,6 +9,7 @@ import {
   buildBranchWalkthroughPrompt,
   buildCliInvocation,
   buildQuestionPrompt,
+  buildTopicExplanationPrompt,
   createAgentStreamTracker,
   defaultCliExecutor,
   defaultExecutableExists,
@@ -16,6 +17,7 @@ import {
   listInstalledLocalAgents,
   runBranchWalkthrough,
   runFollowUpQuestion,
+  runTopicExplanation,
   type AgentProgressUpdate,
   type CliExecutionInput,
 } from "./agent-runner.js";
@@ -307,6 +309,8 @@ describe("prompt builders", () => {
       expect(zh).toContain("inspect_branch_diff");
       expect(zh).toContain("publish_branch_walkthrough");
       expect(zh).toContain('baseRef="main"');
+      expect(zh).toContain("slab");
+      expect(zh).toContain("严禁机翻腔");
 
       const en = buildBranchWalkthroughPrompt({
         includeWorkingTree: false,
@@ -317,6 +321,29 @@ describe("prompt builders", () => {
       expect(en).toContain("includeWorkingTree=false");
       expect(en).toContain("auto-detect");
     }
+  });
+
+  it("builds localized codebase and module topic explanation prompts", () => {
+    const zh = buildTopicExplanationPrompt({
+      topic: "讲解 KV cache 的 slab 分配与回收流程",
+      language: "zh-CN",
+      agent: "antigravity",
+    });
+    expect(zh).toContain("publish_explanation");
+    expect(zh).toContain('agent="antigravity"');
+    expect(zh).toContain("讲解 KV cache 的 slab 分配与回收流程");
+    expect(zh).toContain("严禁机翻腔");
+    expect(zh).toContain("slab");
+
+    const en = buildTopicExplanationPrompt({
+      topic: "Explain the scheduler pipeline end to end",
+      language: "en",
+      agent: "claude-code",
+    });
+    expect(en).toContain("publish_explanation");
+    expect(en).toContain('agent="claude-code"');
+    expect(en).toContain("Explain the scheduler pipeline end to end");
+    expect(en).toContain("diagram");
   });
 
   it("assembles compact Q&A context with overview, breadcrumbs, code, diff, and history", () => {
@@ -360,6 +387,7 @@ describe("prompt builders", () => {
     expect(prompt).toContain("fn old() {}");
     expect(prompt).toContain("Prior?");
     expect(prompt).toContain("What if clock drifts?");
+    expect(prompt).toContain("slab");
 
     const overviewPrompt = buildQuestionPrompt({
       walkthrough,
@@ -464,6 +492,43 @@ describe("runBranchWalkthrough & runFollowUpQuestion", () => {
     );
     expect(agyResult).toEqual({ agent: "antigravity", text: "Clean Antigravity answer." });
     expect(progress[0]?.stage).toContain("Connected to Antigravity");
+
+    let selectedTopicAgent: string | undefined;
+    const topicResult = await runTopicExplanation(
+      "/repo",
+      {
+        topic: "Explain overall architecture",
+        language: "en",
+        preferredAgent: "antigravity",
+        effort: "high",
+      },
+      {
+        checkExists: (name) => Promise.resolve(name === "agy"),
+        onAgentSelected: (agent) => {
+          selectedTopicAgent = agent;
+        },
+        execute: (input) => {
+          expect(input.args).toContain("--effort");
+          expect(input.args).toContain("high");
+          expect(input.args.at(-1)).toContain("publish_explanation");
+          return Promise.resolve({
+            exitCode: 0,
+            stdout: `${JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "Explained." } })}\n`,
+            stderr: "",
+          });
+        },
+      },
+    );
+    expect(selectedTopicAgent).toBe("antigravity");
+    expect(topicResult).toEqual({ agent: "antigravity", text: "Explained." });
+
+    await expect(
+      runTopicExplanation(
+        "/repo",
+        { topic: "Explain core flow", language: "en", preferredAgent: "codex" },
+        { checkExists: () => Promise.resolve(false) },
+      ),
+    ).rejects.toThrow(/Configured agent Codex/u);
 
     await expect(
       runFollowUpQuestion(

@@ -24,6 +24,7 @@ type ViewMessage =
   | { readonly type: "showDiff" }
   | { readonly type: "explainBranch" }
   | { readonly type: "explainBranchWithBase" }
+  | { readonly type: "explainTopic"; readonly topic: string }
   | { readonly type: "cancelGeneration" }
   | { readonly type: "showOverview" }
   | { readonly type: "startReading" }
@@ -161,6 +162,9 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
       case "explainBranchWithBase":
         await vscode.commands.executeCommand("agentCodeWalk.explainBranchWithBase");
         break;
+      case "explainTopic":
+        await this.player.explainTopic(message.topic);
+        break;
       case "cancelGeneration":
         this.player.cancelGeneration();
         break;
@@ -218,6 +222,9 @@ export function parseMessage(value: unknown): ViewMessage {
   }
   if (type === "select" && hasText(value, "sessionId")) {
     return { type, sessionId: value.sessionId };
+  }
+  if (type === "explainTopic" && hasText(value, "topic")) {
+    return { type, topic: value.topic };
   }
   if (
     (type === "selectStep" || type === "toggleStep" || type === "activateStep") &&
@@ -362,6 +369,13 @@ export function html(messages: Messages = messagesFor("en")): string {
     <div class="branch-actions">
       <button id="explain-branch" class="primary" type="button">${escapeHtml(messages.explainBranch)}</button>
       <button id="choose-base" type="button">${escapeHtml(messages.chooseBase)}</button>
+    </div>
+    <div class="topic-box">
+      <form id="topic-form" class="topic-form">
+        <input id="topic-input" class="topic-input" type="text" placeholder="${escapeHtml(messages.explainTopicPlaceholder)}" aria-label="${escapeHtml(messages.explainTopicPlaceholder)}">
+        <button id="explain-topic" type="submit">${escapeHtml(messages.explainTopicAction)}</button>
+      </form>
+      <div id="topic-presets" class="topic-presets"></div>
     </div>
     <div id="generation-box" class="generation-box" hidden>
       <div class="generation-row">
@@ -587,6 +601,16 @@ function styles(): string {
     .agent-label { color: var(--vscode-descriptionForeground); white-space: nowrap; }
     .agent-select { flex: 1; min-width: 0; font-size: 1em; padding: 2px 5px; }
     .branch-actions { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+    .topic-box { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
+    .topic-form { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+    .topic-input {
+      min-width: 0; font: inherit; font-size: .88em; padding: 4px 8px; border-radius: 4px;
+      color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+      border: 1px solid var(--vscode-input-border, var(--vscode-editorWidget-border));
+    }
+    .topic-input:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+    .topic-presets { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .topic-preset { font-size: .75em; padding: 2px 8px; border-radius: 12px; }
     .generation-box { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
     .generation-row { display: flex; align-items: center; gap: 8px; font-size: .85em; }
     .generation-stage { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -988,6 +1012,14 @@ function script(): string {
     const send = (type, extra) => vscodeApi.postMessage(Object.assign({ type: type }, extra || {}));
     byId('explain-branch').addEventListener('click', () => send('explainBranch'));
     byId('choose-base').addEventListener('click', () => send('explainBranchWithBase'));
+    byId('topic-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const input = byId('topic-input');
+      const topic = input.value.trim();
+      if (!topic) return;
+      input.value = '';
+      send('explainTopic', { topic: topic });
+    });
     byId('cancel-generation').addEventListener('click', () => send('cancelGeneration'));
     byId('agent-select').addEventListener('change', (event) => {
       send('setPreferredAgent', { agent: event.target.value });
@@ -1206,10 +1238,14 @@ function script(): string {
       } else {
         dirty.hidden = true;
       }
-      byId('explain-branch').disabled = Boolean(gen.running) || !info.isGitRepo;
-      byId('choose-base').disabled = Boolean(gen.running) || !info.isGitRepo;
-      renderAgentSelector(Boolean(gen.running));
-      renderEffortSelector(Boolean(gen.running));
+      const running = Boolean(gen.running);
+      byId('explain-branch').disabled = running || !info.isGitRepo;
+      byId('choose-base').disabled = running || !info.isGitRepo;
+      byId('topic-input').disabled = running;
+      byId('explain-topic').disabled = running;
+      renderTopicPresets(running);
+      renderAgentSelector(running);
+      renderEffortSelector(running);
       renderLanguageSelector();
       byId('generation-box').hidden = !gen.running;
       if (gen.running) {
@@ -1277,6 +1313,24 @@ function script(): string {
         const qaTime = document.querySelector('.qa-elapsed');
         if (qaTime) qaTime.textContent = formatElapsed(state.ask.startedAt);
       }
+    }
+
+    function renderTopicPresets(disabled) {
+      const container = byId('topic-presets');
+      const presets = MESSAGES.topicPresets || [];
+      container.hidden = presets.length === 0;
+      container.replaceChildren.apply(container, presets.map((preset) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'topic-preset';
+        btn.disabled = disabled;
+        btn.textContent = preset.label;
+        btn.title = preset.prompt;
+        btn.addEventListener('click', () => {
+          send('explainTopic', { topic: preset.prompt });
+        });
+        return btn;
+      }));
     }
 
     function renderAgentSelector(disabled) {
@@ -1383,6 +1437,13 @@ function script(): string {
         }
         chips.push({ text: '+' + scope.additions, cls: 'add' });
         chips.push({ text: '-' + scope.deletions, cls: 'del' });
+      } else {
+        const seenFiles = {};
+        codeBlocks.forEach((s) => { if (s.path) seenFiles[s.path] = true; });
+        const fileCount = Object.keys(seenFiles).length;
+        if (fileCount > 0) {
+          chips.push({ text: format(MESSAGES.statsFiles, fileCount) });
+        }
       }
       if (roots.length > 0) {
         chips.push({ text: format(MESSAGES.statsChapters, roots.length) });

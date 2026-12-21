@@ -2,7 +2,7 @@
   "name": "agent-codewalk",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "publisher": "agent-codewalk",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -191,6 +191,12 @@
         "title": "%command.explainBranchWithBase.title%",
         "category": "%command.category%",
         "icon": "$(git-branch)"
+      },
+      {
+        "command": "agentCodeWalk.explainTopic",
+        "title": "%command.explainTopic.title%",
+        "category": "%command.category%",
+        "icon": "$(compass)"
       },
       {
         "command": "agentCodeWalk.cancelGeneration",

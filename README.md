@@ -170,8 +170,13 @@ Update the CLI help and the user documentation together.
 
 ### Walk through existing code
 
-Ask the agent to analyze, explain, review, or trace code. It publishes an explanation
-walkthrough directly—no baseline or file edit is needed.
+Type any architecture question, feature, component, or module right in the Agent CodeWalk
+sidebar input box (or click a quick preset such as **Whole codebase flow**, or run
+**Agent CodeWalk: Explain Codebase or Module...**) to generate the same visual-first
+**Overview** diagram, conceptual chapters, highlighted code walk, and interactive Q&A—even
+outside a Git repository. You can also ask your agent directly in chat to analyze, explain,
+review, or trace code; it publishes an explanation walkthrough via `publish_explanation`
+without needing a baseline or file edit.
 
 ```text
 Explain how a published walkthrough reaches the sidebar.

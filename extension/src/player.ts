@@ -9,10 +9,12 @@ import {
   listInstalledLocalAgents,
   runBranchWalkthrough,
   runFollowUpQuestion,
+  runTopicExplanation,
   type AgentProgressUpdate,
   type AgentRunResult,
   type BranchPromptOptions,
   type QuestionPromptOptions,
+  type TopicPromptOptions,
 } from "./agent-runner.js";
 import { resolveAnchor } from "./anchors.js";
 import type { StepDiffProvider } from "./diff.js";
@@ -91,6 +93,19 @@ export interface PlayerDependencies {
   readonly runBranch?: (
     workspaceRoot: string,
     options: Omit<BranchPromptOptions, "agent"> & {
+      readonly preferredAgent: PreferredAgent;
+      readonly effort?: ReasoningEffort;
+      readonly timeoutMs?: number;
+    },
+    callbacks: {
+      readonly signal: AbortSignal;
+      readonly onAgentSelected: (agent: LocalCliAgent) => void;
+      readonly onProgress: (update: AgentProgressUpdate) => void;
+    },
+  ) => Promise<AgentRunResult>;
+  readonly runTopic?: (
+    workspaceRoot: string,
+    options: Omit<TopicPromptOptions, "agent"> & {
       readonly preferredAgent: PreferredAgent;
       readonly effort?: ReasoningEffort;
       readonly timeoutMs?: number;
@@ -533,15 +548,16 @@ export class WalkthroughPlayer implements vscode.Disposable {
     if (this.generation.running) {
       return;
     }
+    const language = effectiveLanguage();
     const root = await this.resolvePrimaryWorkspaceRoot();
     if (root === undefined) {
-      this.generation = { running: false, error: messagesFor(effectiveLanguage()).noGitRepo };
+      this.generation = { running: false, error: messagesFor(language).noGitRepo };
       this.emit();
       return;
     }
     const branchInfo = await this.refreshBranchInfo();
     if (!branchInfo.isGitRepo) {
-      this.generation = { running: false, error: messagesFor(effectiveLanguage()).noGitRepo };
+      this.generation = { running: false, error: messagesFor(language).noGitRepo };
       this.emit();
       return;
     }
@@ -549,18 +565,95 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const baseRef = options.baseRef ?? branchInfo.defaultBaseRef;
     const includeWorkingTree = options.includeWorkingTree ?? true;
     const style = options.style ?? configuredBranchStyle();
+    const executeBranch =
+      this.deps.runBranch ??
+      ((workspaceRoot, promptOptions, callbacks) =>
+        runBranchWalkthrough(workspaceRoot, promptOptions, callbacks));
+
+    await this.runWalkthroughGeneration({
+      language,
+      initialStage: messagesFor(language).generatingTitle,
+      ...(baseRef === undefined ? {} : { baseRef }),
+      logLabel: "Branch walkthrough",
+      missingPublishError: language.toLowerCase().startsWith("zh")
+        ? "Agent 已结束运行，但没有发布新的分支讲解。请确认已运行「配置 Agent 集成」且当前分支存在改动。"
+        : "The agent finished without publishing a new walkthrough. Confirm Setup Agent Integrations was run and that this branch has changes.",
+      run: (commonOptions, callbacks) =>
+        executeBranch(
+          root,
+          {
+            ...(baseRef === undefined ? {} : { baseRef }),
+            includeWorkingTree,
+            style,
+            ...commonOptions,
+          },
+          callbacks,
+        ),
+    });
+  }
+
+  /** Generates a top-down architecture, feature, or module walkthrough via the local agent CLI. */
+  public async explainTopic(rawTopic: string): Promise<void> {
+    const topic = rawTopic.trim();
+    if (this.generation.running || topic.length === 0) {
+      return;
+    }
+    const language = effectiveLanguage();
+    const root = await this.resolvePrimaryWorkspaceRoot();
+    if (root === undefined) {
+      this.generation = { running: false, error: messagesFor(language).noWorkspace };
+      this.emit();
+      return;
+    }
+    const executeTopic =
+      this.deps.runTopic ??
+      ((workspaceRoot, promptOptions, callbacks) =>
+        runTopicExplanation(workspaceRoot, promptOptions, callbacks));
+
+    await this.runWalkthroughGeneration({
+      language,
+      initialStage: messagesFor(language).explainTopicTitle,
+      logLabel: "Topic walkthrough",
+      missingPublishError: language.toLowerCase().startsWith("zh")
+        ? "Agent 已结束运行，但没有发布新的代码讲解。请确认已运行「配置 Agent 集成」后再试。"
+        : "The agent finished without publishing a new walkthrough. Confirm Setup Agent Integrations was run and try again.",
+      run: (commonOptions, callbacks) =>
+        executeTopic(root, { topic, ...commonOptions }, callbacks),
+    });
+  }
+
+  private async runWalkthroughGeneration(config: {
+    readonly language: string;
+    readonly initialStage: string;
+    readonly baseRef?: string;
+    readonly logLabel: string;
+    readonly missingPublishError: string;
+    readonly run: (
+      commonOptions: {
+        readonly language: string;
+        readonly preferredAgent: PreferredAgent;
+        readonly effort: ReasoningEffort;
+        readonly timeoutMs: number;
+      },
+      callbacks: {
+        readonly signal: AbortSignal;
+        readonly onAgentSelected: (agent: LocalCliAgent) => void;
+        readonly onProgress: (update: AgentProgressUpdate) => void;
+      },
+    ) => Promise<AgentRunResult>;
+  }): Promise<void> {
     const preferredAgent = configuredPreferredAgent();
     const effort = configuredReasoningEffort();
     const timeoutMs = configuredTimeoutMs();
-    const language = effectiveLanguage();
+    await this.refresh();
     const beforeIds = new Set(this.sessions.map((session) => session.walkthrough.id));
     const controller = new AbortController();
     this.generationController = controller;
     this.generation = {
       running: true,
-      stage: messagesFor(language).generatingTitle,
+      stage: config.initialStage,
       effort,
-      ...(baseRef === undefined ? {} : { baseRef }),
+      ...(config.baseRef === undefined ? {} : { baseRef: config.baseRef }),
       startedAt: Date.now(),
       filesRead: 0,
       turns: 0,
@@ -568,31 +661,17 @@ export class WalkthroughPlayer implements vscode.Disposable {
     };
     this.emit();
 
-    const executeBranch =
-      this.deps.runBranch ??
-      ((workspaceRoot, promptOptions, callbacks) =>
-        runBranchWalkthrough(workspaceRoot, promptOptions, callbacks));
-
     try {
-      await executeBranch(
-        root,
-        {
-          ...(baseRef === undefined ? {} : { baseRef }),
-          includeWorkingTree,
-          style,
-          language,
-          preferredAgent,
-          effort,
-          timeoutMs,
-        },
+      await config.run(
+        { language: config.language, preferredAgent, effort, timeoutMs },
         {
           signal: controller.signal,
           onAgentSelected: (agent) => {
             const label = agentDisplayName(agent);
-            const stage = language.toLowerCase().startsWith("zh")
+            const stage = config.language.toLowerCase().startsWith("zh")
               ? `正在启动 ${label}…`
               : `Starting ${label}…`;
-            this.output.info(`Branch walkthrough using ${label}`);
+            this.output.info(`${config.logLabel} using ${label}`);
             this.generation = { ...this.generation, agent, stage };
             this.emit();
           },
@@ -605,7 +684,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
               update.detail !== undefined && prior.at(-1) !== update.detail
                 ? [...prior.slice(-4), update.detail]
                 : prior;
-            this.output.info(`Branch walkthrough: ${update.stage}`);
+            this.output.info(`${config.logLabel}: ${update.stage}`);
             this.generation = {
               ...this.generation,
               stage: update.stage,
@@ -625,16 +704,14 @@ export class WalkthroughPlayer implements vscode.Disposable {
       } else {
         this.generation = {
           running: false,
-          error: language.toLowerCase().startsWith("zh")
-            ? "Agent 已结束运行，但没有发布新的分支讲解。请确认已运行「配置 Agent 集成」且当前分支存在改动。"
-            : "The agent finished without publishing a new walkthrough. Confirm Setup Agent Integrations was run and that this branch has changes.",
+          error: config.missingPublishError,
         };
         this.emit();
       }
     } catch (error) {
       const canceled = controller.signal.aborted;
       this.generation = canceled ? { running: false } : { running: false, error: errorMessage(error) };
-      this.output.warn(`Branch walkthrough generation stopped: ${errorMessage(error)}`);
+      this.output.warn(`${config.logLabel} generation stopped: ${errorMessage(error)}`);
       this.emit();
     } finally {
       if (this.generationController === controller) {

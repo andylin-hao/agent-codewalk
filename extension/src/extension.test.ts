@@ -11,6 +11,7 @@ import {
   askAboutSelection,
   copyReviewSummary,
   explainBranchWithBase,
+  explainTopicPrompt,
   jumpToStep,
   updateStatusBar,
 } from "./extension.js";
@@ -156,6 +157,7 @@ describe("activate", () => {
       "agentCodeWalk.openLatest",
       "agentCodeWalk.explainBranch",
       "agentCodeWalk.explainBranchWithBase",
+      "agentCodeWalk.explainTopic",
       "agentCodeWalk.cancelGeneration",
       "agentCodeWalk.showOverview",
       "agentCodeWalk.askStep",
@@ -604,4 +606,35 @@ describe("branch and Q&A commands", () => {
     await mockState.registeredCommands.get("agentCodeWalk.askStep")?.("ready");
     mockState.registeredCommands.get("agentCodeWalk.cancelGeneration")?.();
   }, 12_000);
+
+  it("prompts for a codebase or module topic in both languages", async () => {
+    const topics: string[] = [];
+    const player = {
+      explainTopic: (topic: string) => {
+        topics.push(topic);
+        return Promise.resolve();
+      },
+    } as unknown as WalkthroughPlayer;
+    const output = vscode.window.createOutputChannel("test", { log: true });
+
+    // Dismissed and blank inputs are ignored
+    mockState.inputBoxResponses.push(undefined, "   ");
+    await explainTopicPrompt(player, output);
+    await explainTopicPrompt(player, output);
+    expect(topics).toEqual([]);
+
+    // English submission
+    mockState.inputBoxResponses.push("  Explain the overall request lifecycle  ");
+    await explainTopicPrompt(player, output);
+    expect(topics).toEqual(["Explain the overall request lifecycle"]);
+
+    // Chinese submission
+    mockState.language = "zh-cn";
+    mockState.inputBoxResponses.push("讲解 KV cache slab 分配流程");
+    await explainTopicPrompt(player, output);
+    expect(topics).toEqual([
+      "Explain the overall request lifecycle",
+      "讲解 KV cache slab 分配流程",
+    ]);
+  });
 });

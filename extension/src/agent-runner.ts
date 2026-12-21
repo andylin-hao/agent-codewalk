@@ -61,6 +61,12 @@ export interface BranchPromptOptions {
   readonly agent: LocalCliAgent;
 }
 
+export interface TopicPromptOptions {
+  readonly topic: string;
+  readonly language: string;
+  readonly agent: LocalCliAgent;
+}
+
 export interface QuestionPromptOptions {
   readonly walkthrough: Walkthrough;
   readonly step?: WalkthroughStep;
@@ -220,6 +226,15 @@ export function buildCliInvocation(
   }
 }
 
+const CHINESE_TECHNICAL_STYLE_RULES = [
+  "   - **中文写作与术语规范（严禁机翻腔）**：",
+  "     * 用自然、地道的中文工程技术语言与全角标点写讲解，像资深工程师面对面串讲一样流畅，避免英文从句直译和生硬被动语态。",
+  "     * **行业通用的英文技术术语、系统/数据结构/领域专有名词必须保留英文原词，严禁字面直译**：例如 `slab`（绝不要译成「平板」）、`arena`、`slot`、`shard`、`token`、`KV cache`、`tensor`、`batch`、`worker`、`actor`、`rollout`、`checkpoint`、`hook`、`middleware`、`pipeline`、`handle`、`mutex`、`runtime`、`baseline`、`hunk`、`diff`、`anchor` 等，以及所有代码标识符、类型名、文件名、路径和工具名均保持原样。",
+].join("\n");
+
+const CHINESE_QA_STYLE_RULE =
+  "使用自然地道的中文工程表达回答，避免翻译腔；行业通用的英文技术术语与专有名词保留英文原词、严禁字面直译（如 `slab` 绝不要译成「平板」，`arena`、`slot`、`shard`、`token`、`KV cache`、`worker`、`pipeline`、`hook`、`handle`、`mutex`、`runtime`、`baseline`、`hunk`、`diff` 以及所有代码标识符和路径均保持原样）。";
+
 /** Builds a clear, language-matched prompt for generating a branch core-narrative walkthrough. */
 export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): string {
   const chinese = options.language.toLowerCase().startsWith("zh");
@@ -259,7 +274,7 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
       "   - **纯核心脉络模式**：跳过机械 import、锁文件、格式化、重复样板等低信息量 hunk，companion 会自动把其余改动列到折叠清单里。",
       "   - **效率要求**：并行只读核心改动文件，无需逐个通读次要或未改动文件，理清主线后尽快调用 `publish_branch_walkthrough` 发布。",
       `   - 视角要求：${styleGuide}`,
-      "   - 使用清晰流畅的简体中文和全角标点，标识符、路径与工具名保持原样。",
+      CHINESE_TECHNICAL_STYLE_RULES,
       "4. 发布成功后用一句话简短确认即可。",
     ].join("\n");
   }
@@ -281,6 +296,54 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
     "   - Pure core-narrative mode: skip boilerplate imports, formatting, lockfiles, and mechanical glue; the companion lists remaining hunks separately automatically.",
     "   - Stay fast: read key changed files in parallel, skip minor or unchanged files, and call `publish_branch_walkthrough` as soon as the core narrative is clear.",
     `   - Style focus: ${styleGuide}`,
+    "   - Write clear, concise English.",
+    "4. Once published, reply with a one-sentence confirmation.",
+  ].join("\n");
+}
+
+/** Builds a visual-first prompt for explaining an entire codebase, feature, component, or module. */
+export function buildTopicExplanationPrompt(options: TopicPromptOptions): string {
+  const chinese = options.language.toLowerCase().startsWith("zh");
+  if (chinese) {
+    return [
+      "请使用 Agent CodeWalk MCP 工具为当前代码库生成一份清晰、自顶向下的架构与核心代码流程讲解，绝对不要修改任何文件。",
+      "",
+      `用户想了解的主题：${options.topic}`,
+      "",
+      "执行步骤：",
+      "1. 先只读探索代码库目录结构、入口文件和与上述主题直接相关的核心模块（尽量并行读取关键文件，跳过无关目录和样板文件）。",
+      "2. 理清端到端的执行链路、模块边界和核心数据结构后，组织自顶向下的逐块讲解。",
+      `3. 调用 \`publish_explanation\`（agent="${options.agent}"，\`topic\` 填用户的主题，\`title\` 与 \`summary\` 清晰概括核心结论）：`,
+      "   - 必须提供**图形优先、极简可读**的结构化 `overview`（禁止写一大段长文字）：",
+      "     * `problem`：用 **1 句短话**（不超过 60 字）说清该代码库、功能或模块的核心职责与解决的问题。",
+      "     * `design`：用 **2~3 条极简短句**（每条换行并以 `- ` 开头，总计不超过 180 字）概括整体分层、核心机制或关键设计权衡；具体调用与数据流交给 `diagram` 表达，禁止写长段落。",
+      "     * `diagram`（**视觉核心，必填**）：4~8 个高层次组件/阶段节点和有向边；每个节点填简短 `label`、一句话 `detail`（不超过 25 字）和关联章节/步骤的 `stepId`；每条边务必填 2~6 字动词 `label`（如 `接收`、`调度`、`读写`、`渲染`）直观展示主流程。",
+      "     * `takeaways`：2~4 条精炼的一句话关键不变量、状态边界或阅读要点。",
+      "   - 顶层用 3~5 个概念章节（省略 `path`/`startLine`/`endLine`，设 `role: \"chapter\"`），按实际执行或理解主线串联。",
+      "   - 每个章节下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context，并用 `flowAfter` 标明同级执行依赖），讲清：这段代码在流程中做什么、为什么这样设计、与本章总体逻辑的映射关系、如何流转到下一步。",
+      "   - 所有代码块步骤必须指向仓库中真实存在的精确行号，聚焦最核心的 6~15 个代码块，跳过无关样板与琐碎工具函数。",
+      CHINESE_TECHNICAL_STYLE_RULES,
+      "4. 发布成功后用一句话简短确认即可。",
+    ].join("\n");
+  }
+
+  return [
+    "Use the Agent CodeWalk MCP tools to publish a clear, top-down architecture and code-flow walkthrough of this codebase. Do not modify any files.",
+    "",
+    `Topic requested by the user: ${options.topic}`,
+    "",
+    "Instructions:",
+    "1. Inspect the repository layout, entry points, and the core modules relevant to the requested topic in read-only mode (read key files in parallel and skip unrelated boilerplate).",
+    "2. Understand the end-to-end execution flow, component boundaries, and key data structures before selecting code blocks.",
+    `3. Call \`publish_explanation\` (agent="${options.agent}", set \`topic\` to the user's request, and write a concise \`title\` and \`summary\`):`,
+    "   - Provide a **visual-first, concise** structured `overview` (never write a long wall of prose):",
+    "     * `problem`: 1 crisp sentence (under 25 words) stating what this codebase, feature, or module is responsible for.",
+    "     * `design`: 2-3 short bullet lines (each starting with `- `, under 70 words total) covering core layers and key architectural decisions; express flows in `diagram`, not long paragraphs.",
+    "     * `diagram` (**visual centerpiece, required**): 4-8 high-level component/stage nodes and directed edges; give each node a concise `label`, short `detail` (<= 8 words), and `stepId` linked to a chapter/step, and give every edge a short verb `label` (e.g. `parse`, `schedule`, `dispatch`, `render`).",
+    "     * `takeaways`: 2-4 crisp one-line invariants, boundaries, or key mental-model points.",
+    "   - Organize the top level into 3-5 conceptual chapters (omit `path`, `startLine`, `endLine`, and set `role: \"chapter\"`) ordered by how the mechanism actually runs.",
+    "   - Under each chapter, include 1-4 focused core code steps (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context and use `flowAfter` for sibling flow dependencies) explaining what the block does, why it is designed that way, how it maps to the overall flow, and what runs next.",
+    "   - Every anchored step must point to real current line ranges; focus on the 6-15 core blocks that carry the mechanism.",
     "   - Write clear, concise English.",
     "4. Once published, reply with a one-sentence confirmation.",
   ].join("\n");
@@ -371,36 +434,41 @@ export function buildQuestionPrompt(options: QuestionPromptOptions): string {
   sections.push("");
   sections.push(
     chinese
-      ? "回答要求：直接、清晰、紧扣总体设计与代码事实；若需要核实仓库内其他调用方或定义，可直接只读查阅代码；引用其他文件位置时请使用 `path/to/file:line` 或 `path/to/file:start-end` 格式方便点击跳转；使用简体中文回答。"
+      ? `回答要求：直接、清晰、紧扣总体设计与代码事实；若需要核实仓库内其他调用方或定义，可直接只读查阅代码；引用其他文件位置时请使用 \`path/to/file:line\` 或 \`path/to/file:start-end\` 格式方便点击跳转；${CHINESE_QA_STYLE_RULE}`
       : "Answer directly and concisely, grounded in the repository. Use read-only tools if you need to check callers or definitions. Cite code locations as `path/to/file:line` or `path/to/file:start-end` so the reader can click to jump directly there.",
   );
 
   return sections.join("\n");
 }
 
-/** Runs a local agent CLI to generate and publish a branch walkthrough via MCP. */
-export async function runBranchWalkthrough(
+interface WalkthroughRunOptions {
+  readonly language: string;
+  readonly preferredAgent: PreferredAgent;
+  readonly effort?: ReasoningEffort;
+  readonly timeoutMs?: number;
+}
+
+interface WalkthroughRunDeps {
+  readonly checkExists?: ExecutableChecker;
+  readonly execute?: CliExecutor;
+  readonly signal?: AbortSignal;
+  readonly onOutput?: (chunk: string) => void;
+  readonly onProgress?: (update: AgentProgressUpdate) => void;
+  readonly onAgentSelected?: (agent: LocalCliAgent) => void;
+}
+
+async function runWalkthroughWithAgent(
   workspaceRoot: string,
-  options: Omit<BranchPromptOptions, "agent"> & {
-    readonly preferredAgent: PreferredAgent;
-    readonly effort?: ReasoningEffort;
-    readonly timeoutMs?: number;
-  },
-  deps: {
-    readonly checkExists?: ExecutableChecker;
-    readonly execute?: CliExecutor;
-    readonly signal?: AbortSignal;
-    readonly onOutput?: (chunk: string) => void;
-    readonly onProgress?: (update: AgentProgressUpdate) => void;
-    readonly onAgentSelected?: (agent: LocalCliAgent) => void;
-  } = {},
+  options: WalkthroughRunOptions,
+  buildPrompt: (agent: LocalCliAgent) => string,
+  deps: WalkthroughRunDeps,
 ): Promise<AgentRunResult> {
   const agent = await detectLocalAgent(options.preferredAgent, deps.checkExists);
   if (agent === undefined) {
     throw new Error(missingAgentMessage(options.preferredAgent, options.language));
   }
   deps.onAgentSelected?.(agent);
-  const prompt = buildBranchWalkthroughPrompt({ ...options, agent });
+  const prompt = buildPrompt(agent);
   const execute = deps.execute ?? defaultCliExecutor;
   return executeWithAgent(agent, workspaceRoot, "walkthrough", prompt, {
     execute,
@@ -411,6 +479,34 @@ export async function runBranchWalkthrough(
     ...(deps.onOutput === undefined ? {} : { onOutput: deps.onOutput }),
     ...(deps.onProgress === undefined ? {} : { onProgress: deps.onProgress }),
   });
+}
+
+/** Runs a local agent CLI to generate and publish a branch walkthrough via MCP. */
+export async function runBranchWalkthrough(
+  workspaceRoot: string,
+  options: Omit<BranchPromptOptions, "agent"> & WalkthroughRunOptions,
+  deps: WalkthroughRunDeps = {},
+): Promise<AgentRunResult> {
+  return runWalkthroughWithAgent(
+    workspaceRoot,
+    options,
+    (agent) => buildBranchWalkthroughPrompt({ ...options, agent }),
+    deps,
+  );
+}
+
+/** Runs a local agent CLI to explore the codebase and publish a topic walkthrough via MCP. */
+export async function runTopicExplanation(
+  workspaceRoot: string,
+  options: Omit<TopicPromptOptions, "agent"> & WalkthroughRunOptions,
+  deps: WalkthroughRunDeps = {},
+): Promise<AgentRunResult> {
+  return runWalkthroughWithAgent(
+    workspaceRoot,
+    options,
+    (agent) => buildTopicExplanationPrompt({ ...options, agent }),
+    deps,
+  );
 }
 
 /** Runs a strictly read-only local agent CLI turn to answer a follow-up question. */

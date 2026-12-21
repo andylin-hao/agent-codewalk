@@ -85,6 +85,9 @@ export function activate(context: vscode.ExtensionContext): void {
     command("agentCodeWalk.explainBranchWithBase", async () => {
       await explainBranchWithBase(player, output);
     }),
+    command("agentCodeWalk.explainTopic", async () => {
+      await explainTopicPrompt(player, output);
+    }),
     command("agentCodeWalk.cancelGeneration", () => {
       player.cancelGeneration();
     }),
@@ -251,6 +254,29 @@ export async function explainBranchWithBase(
     includeWorkingTree: pickedBase.includeWorkingTree,
     style: pickedStyle.style,
   });
+}
+
+/** Prompts for a codebase flow, feature, or module topic and starts an explanation walkthrough. */
+export async function explainTopicPrompt(
+  player: WalkthroughPlayer,
+  output: vscode.LogOutputChannel,
+): Promise<void> {
+  const language = effectiveLanguage();
+  const chinese = language.toLowerCase().startsWith("zh");
+  const typed = await vscode.window.showInputBox({
+    title: chinese ? "讲解代码库或模块流程" : "Explain Codebase or Module",
+    prompt: chinese
+      ? "描述你想了解的整体流程、功能、组件或模块"
+      : "Describe the overall flow, feature, component, or module to explain",
+    placeHolder: chinese
+      ? "例如：整体架构与主流程 / KV cache 调度与 slab 管理"
+      : "e.g. overall architecture and end-to-end flow / authentication middleware",
+  });
+  if (typed === undefined || typed.trim().length === 0) {
+    return;
+  }
+  await reveal(output, VIEW_FOCUS_COMMANDS);
+  await player.explainTopic(typed.trim());
 }
 
 /** Sends the active editor selection directly into the walkthrough's Q&A panel. */

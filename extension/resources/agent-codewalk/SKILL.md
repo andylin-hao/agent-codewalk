@@ -28,11 +28,12 @@ Call `abort_task` if the coding task is canceled or finishes without file change
 
 ## B. The task explains code without changing it
 
-Use `publish_explanation` when the user asks you to analyze, explain, review, trace, or walk through existing code — "how does authentication work", "explain this module", "where does the retry happen", "walk me through the request path".
+Use `publish_explanation` when the user asks you to analyze, explain, review, trace, or walk through existing code — "explain the overall architecture of this repo", "how does authentication work", "explain this module or component", "where does the retry happen", "walk me through the request path".
 
 - No `begin_task`, no baseline, no coverage validation. Just publish when your analysis is done.
 - `topic` is the question in the user's own words. `summary` is your answer in a few sentences, for someone who has not opened a file yet.
-- Include `overview` (`problem`, `design`, `takeaways`, `diagram`) so the reader grasps the overall mechanism before stepping into individual files.
+- **Lead with a visual-first overview (no walls of text).** Fill `overview` with a 1-sentence `problem`, 2 to 3 short bullet lines in `design`, a 4 to 8 node `diagram` (with short verb edge `label`s and `stepId` links), and 2 to 4 crisp `takeaways`.
+- Organize top-level stages into 3 to 5 conceptual chapters (`role: "chapter"`, omitting `path`, `startLine`, and `endLine`) with 1 to 4 focused code blocks (5 to 25 lines each, with `role` and `flowAfter`) under each chapter.
 - Every anchored step must point at code that exists right now; publication fails otherwise.
 - Order the steps the way the mechanism actually runs, using `flowAfter`. That order is the explanation.
 
@@ -81,7 +82,7 @@ A step is what a colleague would point at while explaining out loud: one block, 
 
 The reader has your words on one side and the highlighted code on the other, and has not seen this code before. Explain and guide. Do not summarize, and do not sell.
 
-**Language.** Write in the language the user is writing in, and follow that language's own conventions instead of translating your usual phrasing: Chinese prose uses 全角标点 and Chinese sentence rhythm, English prose uses plain active voice. Keep identifiers, paths, and tool names in their original form in every language.
+**Language.** Write in the language the user is writing in, and follow that language's own conventions instead of translating your usual phrasing: Chinese prose uses 全角标点 and natural Chinese engineering sentence rhythm (avoid stiff literal translations of English clauses or awkward passive voice), and English prose uses plain active voice. In Chinese (and other non-English prose), **preserve standard English technical and domain terms verbatim rather than translating them literally** — for example, keep `slab` (never translate it as 「平板」), `arena`, `slot`, `shard`, `token`, `KV cache`, `tensor`, `batch`, `worker`, `actor`, `rollout`, `checkpoint`, `hook`, `middleware`, `pipeline`, `handle`, `mutex`, `runtime`, `baseline`, `hunk`, `diff`, and `anchor`, alongside all code identifiers, type names, paths, and tool names.
 
 **Form.** Three or four sentences per step, in this order:
 

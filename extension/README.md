@@ -34,8 +34,7 @@ the explanation, and the baseline and walkthrough data stay on your machine.
 
 ## What you get
 
-- One-click **Explain current branch** in the sidebar and Source Control toolbar, running your
-  locally installed agent CLI in read-only mode on demand (zero idle token overhead)
+- One-click **Explain current branch** plus a sidebar topic prompt (**Explain Codebase or Module...**) to walk through either your current Git branch or the overall architecture/any module of the codebase on demand in read-only mode (zero idle token overhead)
 - A top-down **Overview** landing page with problem statement, overall design, key takeaways,
   and a clickable local architecture diagram before stepping into code blocks
 - Conceptual chapters, breadcrumbs, narrative role badges, compact inline diffs, and full

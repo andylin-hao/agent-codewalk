@@ -4,6 +4,27 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.5
+
+### On-demand codebase/module walkthroughs and natural Chinese technical prose
+
+- Add a sidebar topic prompt box with quick presets (**Whole codebase flow**, **Core
+  modules**) plus the **Explain Codebase or Module...** (`agentCodeWalk.explainTopic`)
+  command so you can ask your local agent CLI to explain the overall repository
+  architecture or any specific feature, component, or module on demand—using the same
+  visual-first **Overview** diagram, conceptual chapters, highlighted code walk, live
+  streaming progress, and interactive Q&A, even outside a Git repository.
+- Display the unique referenced file count chip on the **Overview** page for non-branch
+  explanation walkthroughs, and refresh sessions before snapshotting existing IDs when
+  starting a walkthrough generation so pre-existing sessions are never misreported as
+  newly published.
+- Strengthen Chinese technical writing guidelines across branch walkthroughs, topic
+  explanations, follow-up Q&A prompts, and the portable `SKILL.md` so Chinese prose reads
+  naturally and preserves standard English engineering/system terms verbatim (e.g. `slab`,
+  `arena`, `slot`, `shard`, `token`, `KV cache`, `worker`, `pipeline`, `hook`, `handle`,
+  `mutex`, `runtime`, `baseline`, `hunk`, `diff`, `anchor`) instead of translating them
+  literally.
+
 ## 0.9.4
 
 ### Language switcher and visual-first Overview

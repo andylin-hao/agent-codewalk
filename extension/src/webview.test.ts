@@ -60,6 +60,13 @@ describe("parseMessage", () => {
     });
   });
 
+  it("accepts a topic explanation request", () => {
+    expect(parseMessage({ type: "explainTopic", topic: "Overall flow" })).toEqual({
+      type: "explainTopic",
+      topic: "Overall flow",
+    });
+  });
+
   it("accepts a step selection", () => {
     expect(parseMessage({ type: "selectStep", stepId: "step-1" })).toEqual({
       type: "selectStep",
@@ -125,6 +132,8 @@ describe("parseMessage", () => {
     ["an unsupported preferred agent", { type: "setPreferredAgent", agent: "gemini" }],
     ["an unsupported reasoning effort", { type: "setReasoningEffort", effort: "turbo" }],
     ["an unsupported language preference", { type: "setLanguage", language: "fr" }],
+    ["a topic explanation without text", { type: "explainTopic" }],
+    ["a topic explanation with empty text", { type: "explainTopic", topic: "" }],
   ])("rejects %s", (_name, value) => {
     expect(() => parseMessage(value)).toThrow(/Unsupported Agent CodeWalk webview message/u);
   });
@@ -220,6 +229,7 @@ function createPlayerStub(): {
     startReading: () => record("startReading"),
     returnToCurrentStep: () => record("returnToStep"),
     explainCurrentBranch: () => record("explainBranch"),
+    explainTopic: (topic: string) => record(`explainTopic:${topic}`),
     cancelGeneration: () => {
       calls.push("cancelGeneration");
     },
@@ -298,6 +308,7 @@ describe("WalkthroughViewProvider", () => {
     [{ type: "startReading" }, ["startReading"]],
     [{ type: "returnToStep" }, ["returnToStep"]],
     [{ type: "explainBranch" }, ["explainBranch"]],
+    [{ type: "explainTopic", topic: "scheduler flow" }, ["explainTopic:scheduler flow"]],
     [{ type: "cancelGeneration" }, ["cancelGeneration"]],
     [{ type: "cancelAsk" }, ["cancelAsk"]],
     [{ type: "select", sessionId: "s1" }, ["select:s1"]],
@@ -391,6 +402,10 @@ describe("html", () => {
       "effort-select",
       "explain-branch",
       "choose-base",
+      "topic-form",
+      "topic-input",
+      "explain-topic",
+      "topic-presets",
       "generation-box",
       "generation-elapsed",
       "generation-meta",
@@ -443,6 +458,7 @@ describe("html", () => {
     const page = html(messagesFor("zh-cn"));
     expect(page).toContain("配置 Agent 集成");
     expect(page).toContain("流程图");
+    expect(page).toContain("整体架构与流程");
     expect(page).toContain('"stepCounter":"第 {0} 步，共 {1} 步"');
   });
 

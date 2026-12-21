@@ -1086,6 +1086,103 @@ describe("WalkthroughPlayer", () => {
     silentPlayer.dispose();
     failingPlayer.dispose();
   });
+
+  it("explains a codebase or module topic on demand even without a Git repository", async () => {
+    const receivedTopics: string[] = [];
+    const topicPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectBranch: () =>
+          Promise.resolve({ isGitRepo: false, baseCandidates: [], dirtyFileCount: 0 }),
+        runTopic: async (_root, options, callbacks) => {
+          receivedTopics.push(options.topic);
+          callbacks.onAgentSelected("antigravity");
+          callbacks.onProgress({
+            stage: "正在阅读 src/lib.rs…",
+            detail: "Read src/lib.rs",
+            filesRead: 1,
+            turns: 1,
+          });
+          const created = buildWalkthrough(
+            workspace.workspaceRoot,
+            [
+              buildStep({
+                id: "ch-arch",
+                role: "chapter",
+                title: "1. Architecture entry",
+                explanation: "Entry module overview.",
+              }),
+              buildStep({
+                id: "ready",
+                parentId: "ch-arch",
+                depth: 1,
+                role: "core",
+                path: "src/lib.rs",
+                startLine: 1,
+                endLine: 3,
+                text: "pub fn ready() -> bool {\n    true\n}",
+                changeKind: "context",
+              }),
+            ],
+            {
+              id: "generated-topic",
+              kind: "explanation",
+              overview: {
+                problem: "Explain the readiness flow.",
+                design: "- Single entry function returning readiness.",
+              },
+            },
+          );
+          await writeSession(workspace.dataDirectory, workspace.workspaceRoot, created);
+          return { agent: "antigravity", text: "Published." };
+        },
+      },
+    );
+
+    // Whitespace-only topic is ignored without starting generation
+    await topicPlayer.explainTopic("   ");
+    expect(receivedTopics).toEqual([]);
+
+    await topicPlayer.explainTopic("  Explain overall readiness flow  ");
+    expect(receivedTopics).toEqual(["Explain overall readiness flow"]);
+    expect(topicPlayer.getState().activeSessionId).toBe("generated-topic");
+    expect(topicPlayer.getState().panel).toBe("overview");
+
+    // Missing publication surfaces a localized error
+    mockState.configuration.set("agentCodeWalk.language", "zh-CN");
+    const silentTopicPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        runTopic: () => Promise.resolve({ agent: "antigravity", text: "done" }),
+      },
+    );
+    await silentTopicPlayer.explainTopic("核心流程");
+    expect(silentTopicPlayer.getState().generation.error).toContain("没有发布新的代码讲解");
+
+    // Missing workspace reports an actionable error
+    setWorkspaceFolders([]);
+    const noWorkspacePlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+    );
+    await noWorkspacePlayer.explainTopic("核心流程");
+    expect(noWorkspacePlayer.getState().generation.error).toContain("工作区目录");
+
+    topicPlayer.dispose();
+    silentTopicPlayer.dispose();
+    noWorkspacePlayer.dispose();
+  });
 });
 
 describe("groupByFile", () => {
