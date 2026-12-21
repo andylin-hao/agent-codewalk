@@ -4,6 +4,21 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.7
+
+### Automatic owned agent integration upgrades
+
+- Automatically synchronize previously authorized agent integrations on extension
+  activation (`IntegrationInstaller.autoUpgradeIfInstalled`) when the extension upgrades to
+  a newer version, updating the bundled companion binary, owned `SKILL.md` files, and
+  MCP/hook entries with full backups and per-agent transaction rollback. First-time
+  installations and newly installed agents still require explicit confirmation through
+  **Setup Agent Integrations**.
+- Enforce ownership checks before updating JSON/JSONC `agent-codewalk` MCP entries so
+  custom user-managed servers are never overwritten, and replace previous-version
+  `Stop`/`UserPromptSubmit` hook entries in place instead of accumulating stale hooks
+  across upgrades.
+
 ## 0.9.6
 
 ### Entry-first call-chain continuity and narrative step bridges

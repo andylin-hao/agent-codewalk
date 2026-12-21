@@ -27,7 +27,7 @@ the editor installs or updates the VSIX. Runtime publication and playback remain
 | --- | --- | --- |
 | Portable skill | When agents call publication tools and how they write top-down overviews and steps | Diff calculation, persistence, or editor UI |
 | Rust companion | Task baselines, Git branch `merge-base` diff inspection and calculation, request validation, coverage, anchors, and atomic session publication | Editor navigation or rendering |
-| Editor extension | Session discovery, strict TypeScript validation, overview & diagram playback, local CLI dispatch for on-demand branch walkthroughs and read-only Q&A, local thread storage, navigation state, relocation, highlighting, CodeLens, inline/side-by-side diffs, webview, localization, and integration setup | Agent reasoning or Git baseline calculation |
+| Editor extension | Session discovery, strict TypeScript validation, overview & diagram playback, local CLI dispatch for on-demand branch/topic walkthroughs and read-only Q&A, local thread storage, navigation state, relocation, highlighting, CodeLens, inline/side-by-side diffs, webview, localization, one-time integration setup, and automatic owned integration upgrades after extension updates | Agent reasoning or Git baseline calculation |
 | JSON Schema | Persisted walkthrough shape shared across Rust and TypeScript | Agent tool-call input schemas and UI state |
 
 ## Change walkthrough lifecycle

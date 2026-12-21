@@ -48,17 +48,43 @@ describe("configuration edits", () => {
     expect(removeJsonPropertyIfOwned(updated, ["mcpServers", "agent-codewalk"], "/other")).toBeUndefined();
   });
 
-  it("adds both agent hooks and removes only the owned ones", () => {
+  it("refuses to overwrite an unowned JSON MCP entry, while updating owned previous versions", () => {
+    const unowned = '{"mcpServers":{"agent-codewalk":{"command":"/custom/server","args":[]}}}\n';
+    expect(() =>
+      upsertJsonProperty(
+        unowned,
+        ["mcpServers", "agent-codewalk"],
+        { command: "/bin/0.9.7/agent-codewalk-mcp", args: [] },
+        ["/bin/0.9.7/agent-codewalk-mcp", "/bin/0.9.6/agent-codewalk-mcp"],
+      ),
+    ).toThrow(/unowned agent-codewalk MCP entry/u);
+
+    const ownedOld =
+      '{"mcpServers":{"agent-codewalk":{"command":"/bin/0.9.6/agent-codewalk-mcp","args":[]}}}\n';
+    const upgraded = upsertJsonProperty(
+      ownedOld,
+      ["mcpServers", "agent-codewalk"],
+      { command: "/bin/0.9.7/agent-codewalk-mcp", args: [] },
+      ["/bin/0.9.7/agent-codewalk-mcp", "/bin/0.9.6/agent-codewalk-mcp"],
+    );
+    expect(upgraded).toContain("/bin/0.9.7/agent-codewalk-mcp");
+    expect(upgraded).not.toContain("/bin/0.9.6/agent-codewalk-mcp");
+  });
+
+  it("adds both agent hooks and replaces previous-version hooks cleanly", () => {
     // The same writer serves Codex's hooks.json and Claude's settings.json, which share
     // this shape.
     const source = '{"hooks":{"Stop":[{"hooks":[{"command":"other"}]}]}}';
-    const first = upsertAgentHooks(source, "/ours", "linux");
-    const second = upsertAgentHooks(first, "/ours", "linux");
-    expect(second.match(/--hook-reminder/gu)).toHaveLength(1);
-    expect(second.match(/--prompt-reminder/gu)).toHaveLength(1);
-    expect(second).toContain("'/ours' --hook-reminder");
-    expect(second).not.toContain('"args"');
-    const removed = removeAgentHooks(second, "/ours");
+    const first = upsertAgentHooks(source, "/bin/0.9.5/agent-codewalk-mcp", "linux");
+    const upgraded = upsertAgentHooks(first, "/bin/0.9.6/agent-codewalk-mcp", "linux", [
+      "/bin/0.9.5/agent-codewalk-mcp",
+    ]);
+    expect(upgraded.match(/--hook-reminder/gu)).toHaveLength(1);
+    expect(upgraded.match(/--prompt-reminder/gu)).toHaveLength(1);
+    expect(upgraded).toContain("'/bin/0.9.6/agent-codewalk-mcp' --hook-reminder");
+    expect(upgraded).not.toContain("/bin/0.9.5/agent-codewalk-mcp");
+    expect(upgraded).not.toContain('"args"');
+    const removed = removeAgentHooks(upgraded, "/bin/0.9.6/agent-codewalk-mcp");
     expect(removed).toContain('"other"');
     expect(removed).not.toContain("--hook-reminder");
     expect(removed).not.toContain("--prompt-reminder");

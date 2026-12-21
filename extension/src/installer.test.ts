@@ -447,3 +447,131 @@ describe("IntegrationInstaller.diagnose", () => {
     expect(lines).toContain("Antigravity: agy mcp list did not list agent-codewalk");
   });
 });
+
+describe("IntegrationInstaller.autoUpgradeIfInstalled", () => {
+  it("does nothing before the user has explicitly run setup", async () => {
+    await createAgentDirectories(".claude", ".gemini/antigravity-cli");
+
+    expect(await harness.installer.autoUpgradeIfInstalled()).toBe("not-installed");
+    expect(await exists(path.join(harness.home, ".claude.json"))).toBe(false);
+    expect(mockState.shownMessages).toHaveLength(0);
+  });
+
+  it("is a no-op when the manifest already matches the current version", async () => {
+    await createAgentDirectories(".claude");
+    mockState.informationResponses.push("Install", undefined);
+    await harness.installer.setup();
+    const beforeMessages = mockState.shownMessages.length;
+
+    expect(await harness.installer.autoUpgradeIfInstalled()).toBe("up-to-date");
+    expect(mockState.shownMessages).toHaveLength(beforeMessages);
+  });
+
+  it("silently upgrades only previously authorized agents, refreshes skills and hooks, and leaves new agents untouched", async () => {
+    await createAgentDirectories(".claude", ".gemini/antigravity-cli", ".gemini/config");
+    mockState.informationResponses.push("Install", undefined);
+    await harness.installer.setup();
+
+    // Simulate an older installation manifest (0.9.5) and updated bundled skill + companion.
+    const oldCompanion = path.join(harness.dataDirectory, "bin", "0.9.5", "agent-codewalk-mcp");
+    const manifestFile = path.join(harness.dataDirectory, "installation.json");
+    const oldManifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as {
+      version: string;
+      companionPath: string;
+      agents: string[];
+    };
+    const oldVersion = oldManifest.version;
+    const oldCurrentCompanion = oldManifest.companionPath;
+    await fs.writeFile(
+      path.join(harness.home, ".claude.json"),
+      (await readFile(".claude.json")).replaceAll(oldCurrentCompanion, oldCompanion),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(harness.home, ".claude", "settings.json"),
+      (await readFile(".claude", "settings.json")).replaceAll(oldCurrentCompanion, oldCompanion),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(harness.home, ".gemini", "config", "mcp_config.json"),
+      (await readFile(".gemini", "config", "mcp_config.json")).replaceAll(
+        oldCurrentCompanion,
+        oldCompanion,
+      ),
+      "utf8",
+    );
+    await fs.writeFile(
+      manifestFile,
+      JSON.stringify({ ...oldManifest, version: "0.9.5", companionPath: oldCompanion }, undefined, 2),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(harness.extensionPath, "resources", "agent-codewalk", "SKILL.md"),
+      "---\nname: agent-codewalk\n---\n# upgraded skill\n",
+      "utf8",
+    );
+    // Add a new agent directory AFTER initial setup — auto-upgrade must NOT touch it.
+    await createAgentDirectories(".codex");
+
+    mockState.language = "zh-cn";
+    expect(await harness.installer.autoUpgradeIfInstalled()).toBe("upgraded");
+
+    const updatedManifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as {
+      version: string;
+      companionPath: string;
+    };
+    expect(updatedManifest.version).toBe(oldVersion);
+    expect(updatedManifest.companionPath).toContain(path.join("bin", oldVersion));
+
+    const claudeHooks = await readFile(".claude", "settings.json");
+    expect(claudeHooks.match(/--hook-reminder/gu)).toHaveLength(1);
+    expect(claudeHooks).not.toContain("0.9.5");
+    expect(claudeHooks).toContain(updatedManifest.companionPath);
+
+    const agySkill = await readFile(".gemini", "config", "skills", "agent-codewalk", "SKILL.md");
+    expect(agySkill).toContain("# upgraded skill");
+    expect(await exists(path.join(harness.home, ".codex", "config.toml"))).toBe(false);
+    expect(mockState.shownMessages.at(-1)).toContain("已自动更新至");
+  });
+
+  it("refuses to overwrite an unowned MCP entry during auto-upgrade while still upgrading other owned agents", async () => {
+    await createAgentDirectories(".claude", ".gemini/antigravity-cli", ".gemini/config");
+    mockState.informationResponses.push("Install", undefined);
+    await harness.installer.setup();
+
+    const manifestFile = path.join(harness.dataDirectory, "installation.json");
+    const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as Record<string, unknown>;
+    await fs.writeFile(
+      manifestFile,
+      JSON.stringify({ ...manifest, version: "0.9.5" }, undefined, 2),
+      "utf8",
+    );
+    // Replace Claude's entry with a user-managed custom server.
+    await fs.writeFile(
+      path.join(harness.home, ".claude.json"),
+      '{\n  "mcpServers": {\n    "agent-codewalk": { "command": "/custom/unowned-server", "args": [] }\n  }\n}\n',
+      "utf8",
+    );
+
+    expect(await harness.installer.autoUpgradeIfInstalled()).toBe("upgraded");
+    expect(await readFile(".claude.json")).toContain("/custom/unowned-server");
+    expect(mockState.shownMessages.at(-1)).toContain("Claude Code was skipped");
+  });
+
+  it("skips cleanly without throwing when no companion binary is available", async () => {
+    await createAgentDirectories(".codex");
+    mockState.informationResponses.push("Install", undefined);
+    await harness.installer.setup();
+
+    const manifestFile = path.join(harness.dataDirectory, "installation.json");
+    const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as Record<string, unknown>;
+    await fs.writeFile(
+      manifestFile,
+      JSON.stringify({ ...manifest, version: "0.9.5" }, undefined, 2),
+      "utf8",
+    );
+    await fs.rm(path.join(harness.extensionPath, "bin", "agent-codewalk-mcp"));
+
+    expect(await harness.installer.autoUpgradeIfInstalled()).toBe("skipped");
+  });
+});

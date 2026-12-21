@@ -127,8 +127,10 @@ your machine.
 5. Run **Agent CodeWalk: Diagnose Installation** if you want to confirm that each agent
    actually lists `agent-codewalk`, rather than merely checking that a config file exists.
 
-Setup only configures agents it detects. Install your preferred agent first, then rerun
-the setup command whenever you add another one.
+Setup only configures agents it detects. Once installed, future extension updates
+automatically synchronize your previously authorized companion binary, owned skills, and
+MCP/hook entries on startup (while never touching unowned configs or newly installed agents
+until you run setup again).
 
 ## Use it
 

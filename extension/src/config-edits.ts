@@ -38,9 +38,17 @@ export function upsertJsonProperty(
   existing: string,
   propertyPath: readonly string[],
   value: unknown,
+  ownedCompanionPaths?: readonly string[],
 ): string {
   const source = jsonSource(existing);
-  validateJson(source);
+  const parsed = parseJson(source);
+  if (
+    ownedCompanionPaths !== undefined &&
+    hasNestedProperty(parsed, propertyPath) &&
+    !ownedCompanionPaths.some((candidate) => entryUsesCompanion(parsed, propertyPath, candidate))
+  ) {
+    throw new Error(`refusing to overwrite an unowned ${PRODUCT} MCP entry`);
+  }
   return applyEdits(
     source,
     modify(source, [...propertyPath], value, { formattingOptions: FORMATTING }),
@@ -74,11 +82,17 @@ export function upsertAgentHooks(
   existing: string,
   companionPath: string,
   platform: NodeJS.Platform,
+  previousCompanionPaths: readonly string[] = [],
 ): string {
   const source = jsonSource(existing);
   const parsed = parseJson(source);
+  const managedPaths = [companionPath, ...previousCompanionPaths].filter(
+    (candidate) => candidate.length > 0,
+  );
+  const isManagedHook = (entry: unknown): boolean =>
+    managedPaths.some((candidate) => hookUsesCompanion(entry, candidate));
   const current = nestedArray(parsed, ["hooks", "Stop"]);
-  const retained = current.filter((entry) => !hookUsesCompanion(entry, companionPath));
+  const retained = current.filter((entry) => !isManagedHook(entry));
   retained.push({
     hooks: [
       {
@@ -94,9 +108,7 @@ export function upsertAgentHooks(
     modify(source, ["hooks", "Stop"], retained, { formattingOptions: FORMATTING }),
   );
   const promptHooks = nestedArray(parsed, ["hooks", "UserPromptSubmit"]);
-  const retainedPrompts = promptHooks.filter(
-    (entry) => !hookUsesCompanion(entry, companionPath),
-  );
+  const retainedPrompts = promptHooks.filter((entry) => !isManagedHook(entry));
   retainedPrompts.push({
     hooks: [
       {
@@ -161,10 +173,6 @@ function jsonSource(existing: string): string {
   return existing.trim().length === 0 ? "{}\n" : existing;
 }
 
-function validateJson(source: string): void {
-  parseJson(source);
-}
-
 function parseJson(source: string): unknown {
   const errors: ParseError[] = [];
   const value: unknown = parse(source, errors, {
@@ -175,6 +183,17 @@ function parseJson(source: string): unknown {
     throw new Error("cannot safely update invalid JSON/JSONC");
   }
   return value;
+}
+
+function hasNestedProperty(value: unknown, propertyPath: readonly string[]): boolean {
+  let current = value;
+  for (const property of propertyPath) {
+    if (typeof current !== "object" || current === null || !(property in current)) {
+      return false;
+    }
+    current = (current as Record<string, unknown>)[property];
+  }
+  return current !== undefined;
 }
 
 function entryUsesCompanion(

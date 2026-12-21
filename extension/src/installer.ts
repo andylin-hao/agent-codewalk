@@ -14,12 +14,13 @@ import {
   upsertJsonProperty,
 } from "./config-edits.js";
 import { probeAgents, type CommandRunner } from "./probe.js";
+import { effectiveLanguage } from "./player.js";
 import { dataDirectory } from "./storage.js";
 import { withFileTransaction } from "./file-transaction.js";
 
 const PRODUCT = "agent-codewalk";
 /** The release this extension ships, and the companion version it installs. */
-export const VERSION = "0.9.6";
+export const VERSION = "0.9.7";
 
 type AgentName = "Codex" | "Claude Code" | "OpenCode" | "Antigravity";
 
@@ -51,6 +52,8 @@ interface SetupResult {
   readonly agents: readonly AgentName[];
   readonly warnings: readonly string[];
 }
+
+export type AutoUpgradeStatus = "not-installed" | "up-to-date" | "upgraded" | "skipped";
 
 export class IntegrationInstaller {
   /**
@@ -85,19 +88,68 @@ export class IntegrationInstaller {
     if (confirmation !== "Install") {
       return;
     }
+    const previousManifest = await readManifest();
     const result = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title: "Setting up Agent CodeWalk integrations",
         cancellable: false,
       },
-      () => this.performSetup(source, targets),
+      () => this.performSetup(source, targets, previousManifest?.companionPath),
     );
     const agentSummary = result.agents.length === 0 ? "no installed agents were detected" : result.agents.join(", ");
     const warning = result.warnings.length === 0 ? "" : ` ${result.warnings.join(" ")}`;
     await vscode.window.showInformationMessage(
       `Agent CodeWalk is ready for ${agentSummary}. Restart active agent sessions to load the MCP server and skill. Codex may ask you to review the new Stop hook in /hooks.${warning}`,
     );
+  }
+
+  /**
+   * Automatically synchronizes previously authorized agent integrations when the extension
+   * upgrades to a new version.
+   *
+   * First-time setup is never performed silently: when no installation manifest exists, this
+   * method returns immediately without touching any user-level files. When a manifest exists
+   * for an older version, only agents already recorded in that manifest are upgraded, with
+   * full backup, ownership verification, and per-agent transaction rollback.
+   */
+  public async autoUpgradeIfInstalled(): Promise<AutoUpgradeStatus> {
+    const manifest = await readManifest();
+    if (manifest === undefined) {
+      return "not-installed";
+    }
+    if (manifest.version === VERSION && (await exists(manifest.companionPath))) {
+      return "up-to-date";
+    }
+    try {
+      const source = await this.resolveCompanionSource();
+      const allowedAgents = new Set(manifest.agents);
+      const targets = (await targetDefinitions(this.home)).filter((target) =>
+        allowedAgents.has(target.name),
+      );
+      const result = await this.performSetup(source, targets, manifest.companionPath);
+      const agentSummary = result.agents.join(", ");
+      const warning = result.warnings.length === 0 ? "" : ` ${result.warnings.join(" ")}`;
+      this.output.info(
+        `Automatically upgraded Agent CodeWalk integrations from ${manifest.version} to ${VERSION} (${agentSummary || "companion only"}).`,
+      );
+      const chinese = effectiveLanguage().toLowerCase().startsWith("zh");
+      const summaryText =
+        agentSummary.length > 0
+          ? chinese
+            ? `Agent CodeWalk 集成已自动更新至 ${VERSION}（${agentSummary}）。侧边栏下次触发将自动生效；已打开的交互式 Agent 会话重启后加载新版。${warning}`
+            : `Agent CodeWalk integrations were updated automatically to ${VERSION} (${agentSummary}). Sidebar actions use it immediately; restart any open interactive agent session to reload.${warning}`
+          : chinese
+            ? `Agent CodeWalk 配套程序已自动更新至 ${VERSION}。${warning}`
+            : `Agent CodeWalk companion was updated automatically to ${VERSION}.${warning}`;
+      void vscode.window.showInformationMessage(summaryText);
+      return "upgraded";
+    } catch (error) {
+      this.output.warn(
+        `Skipped automatic integration upgrade to ${VERSION}: ${errorMessage(error)}`,
+      );
+      return "skipped";
+    }
   }
 
   public async diagnose(): Promise<void> {
@@ -186,7 +238,11 @@ export class IntegrationInstaller {
     await vscode.window.showInformationMessage("Agent CodeWalk Agent integrations were removed.");
   }
 
-  private async performSetup(source: string, targets: readonly AgentTarget[]): Promise<SetupResult> {
+  private async performSetup(
+    source: string,
+    targets: readonly AgentTarget[],
+    previousCompanionPath?: string,
+  ): Promise<SetupResult> {
     const transactionRoot = path.join(dataDirectory(), "transactions", randomUUID());
     const setupTargets = uniquePaths([
       companionDestination(),
@@ -195,6 +251,12 @@ export class IntegrationInstaller {
     ]);
     return withFileTransaction(transactionRoot, setupTargets, async () => {
       const companionPath = await installCompanion(source);
+      const ownedPaths = [
+        companionPath,
+        ...(previousCompanionPath !== undefined && previousCompanionPath.length > 0
+          ? [previousCompanionPath]
+          : []),
+      ];
       const warnings: string[] = [];
       const configuredAgents: AgentName[] = [];
       const configPaths: string[] = [];
@@ -209,7 +271,7 @@ export class IntegrationInstaller {
                 path.join(this.context.extensionPath, "resources", "agent-codewalk"),
                 target.skillPath,
               );
-              await configureTarget(target, companionPath);
+              await configureTarget(target, companionPath, ownedPaths);
             },
           );
           configuredAgents.push(target.name);
@@ -267,9 +329,9 @@ export class IntegrationInstaller {
   }
 }
 
-/** Finds the agents installed for this user, by executable or by configuration directory. */
-export async function detectedTargets(home: string): Promise<AgentTarget[]> {
-  const definitions: AgentTarget[] = [
+async function targetDefinitions(home: string): Promise<AgentTarget[]> {
+  const openCodeConfig = await preferredOpenCodeConfig(home);
+  return [
     {
       name: "Codex",
       executable: "codex",
@@ -291,9 +353,9 @@ export async function detectedTargets(home: string): Promise<AgentTarget[]> {
     {
       name: "OpenCode",
       executable: "opencode",
-      configPath: await preferredOpenCodeConfig(home),
+      configPath: openCodeConfig,
       skillPath: path.join(home, ".agents", "skills", PRODUCT),
-      detectPaths: [path.dirname(await preferredOpenCodeConfig(home))],
+      detectPaths: [path.dirname(openCodeConfig)],
     },
     {
       name: "Antigravity",
@@ -306,6 +368,11 @@ export async function detectedTargets(home: string): Promise<AgentTarget[]> {
       ],
     },
   ];
+}
+
+/** Finds the agents installed for this user, by executable or by configuration directory. */
+export async function detectedTargets(home: string): Promise<AgentTarget[]> {
+  const definitions = await targetDefinitions(home);
   const targets: AgentTarget[] = [];
   for (const definition of definitions) {
     if (await isInstalled(definition)) {
@@ -327,36 +394,55 @@ async function isInstalled(target: AgentTarget): Promise<boolean> {
   return false;
 }
 
-async function configureTarget(target: AgentTarget, companionPath: string): Promise<void> {
+async function configureTarget(
+  target: AgentTarget,
+  companionPath: string,
+  ownedPaths: readonly string[],
+): Promise<void> {
   switch (target.name) {
     case "Codex":
       await configureCodex(target.configPath, companionPath);
       if (target.hookPath !== undefined) {
-        await configureAgentHooks(target.hookPath, companionPath);
+        await configureAgentHooks(target.hookPath, companionPath, ownedPaths);
       }
       break;
     case "Claude Code":
-      await updateJsonConfiguration(target.configPath, ["mcpServers", PRODUCT], {
-        type: "stdio",
-        command: companionPath,
-        args: [],
-      });
+      await updateJsonConfiguration(
+        target.configPath,
+        ["mcpServers", PRODUCT],
+        {
+          type: "stdio",
+          command: companionPath,
+          args: [],
+        },
+        ownedPaths,
+      );
       if (target.hookPath !== undefined) {
-        await configureAgentHooks(target.hookPath, companionPath);
+        await configureAgentHooks(target.hookPath, companionPath, ownedPaths);
       }
       break;
     case "OpenCode":
-      await updateJsonConfiguration(target.configPath, ["mcp", PRODUCT], {
-        type: "local",
-        command: [companionPath],
-        enabled: true,
-      });
+      await updateJsonConfiguration(
+        target.configPath,
+        ["mcp", PRODUCT],
+        {
+          type: "local",
+          command: [companionPath],
+          enabled: true,
+        },
+        ownedPaths,
+      );
       break;
     case "Antigravity":
-      await updateJsonConfiguration(target.configPath, ["mcpServers", PRODUCT], {
-        command: companionPath,
-        args: [],
-      });
+      await updateJsonConfiguration(
+        target.configPath,
+        ["mcpServers", PRODUCT],
+        {
+          command: companionPath,
+          args: [],
+        },
+        ownedPaths,
+      );
       break;
   }
 }
@@ -441,11 +527,15 @@ async function removeCodexConfiguration(configPath: string): Promise<void> {
   }
 }
 
-async function configureAgentHooks(configPath: string, companionPath: string): Promise<void> {
+async function configureAgentHooks(
+  configPath: string,
+  companionPath: string,
+  previousCompanionPaths: readonly string[],
+): Promise<void> {
   const existing = await readOptional(configPath);
   await backupAndWrite(
     configPath,
-    upsertAgentHooks(existing, companionPath, process.platform),
+    upsertAgentHooks(existing, companionPath, process.platform, previousCompanionPaths),
   );
 }
 
@@ -464,9 +554,10 @@ async function updateJsonConfiguration(
   configPath: string,
   propertyPath: readonly string[],
   value: unknown,
+  ownedPaths: readonly string[],
 ): Promise<void> {
   const existing = await readOptional(configPath);
-  await backupAndWrite(configPath, upsertJsonProperty(existing, propertyPath, value));
+  await backupAndWrite(configPath, upsertJsonProperty(existing, propertyPath, value, ownedPaths));
 }
 
 async function removeJsonConfiguration(

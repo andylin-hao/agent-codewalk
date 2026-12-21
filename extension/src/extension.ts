@@ -32,6 +32,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const status = createStatusBarItem();
 
   void writeCompanionTrigger(output, configuredTrigger());
+  void installer.autoUpgradeIfInstalled();
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
