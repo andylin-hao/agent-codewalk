@@ -937,6 +937,7 @@ describe("WalkthroughPlayer", () => {
     expect(customPlayer.getState().activeSessionId).toBe("generated-branch");
     expect(customPlayer.getState().panel).toBe("overview");
 
+    mockState.configuration.set("agentCodeWalk.preferredAgent", "antigravity");
     await customPlayer.askQuestion("ready", "Who calls this?");
     const messages = customPlayer.getState().threads.ready?.messages ?? [];
     expect(messages).toHaveLength(2);

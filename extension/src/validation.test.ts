@@ -186,6 +186,15 @@ describe("parseWalkthrough", () => {
     expect(validateAgainstSchema(document)).toBe(true);
   });
 
+  it("accepts antigravity as an agent kind and the schema agrees", () => {
+    const document = structuredClone(negative.base);
+    assign(document, ["agent", "kind"], "antigravity");
+    expect(parseWalkthrough(document).agent.kind).toBe("antigravity");
+    expect(validateAgainstSchema(document), JSON.stringify(validateAgainstSchema.errors)).toBe(
+      true,
+    );
+  });
+
   it("rejects invalid conceptual step fields and malformed overview diagrams", () => {
     const badKind = structuredClone(negative.base);
     assign(badKind, ["steps", "0", "path"], undefined);

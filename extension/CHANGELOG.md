@@ -4,6 +4,23 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.1
+
+### Google Antigravity (`agy`) integration
+
+- Add first-class support for Google Antigravity (`agy`) across integration setup,
+  diagnostics, on-demand branch walkthroughs, and per-step follow-up Q&A.
+- **Setup Agent Integrations** now detects `agy` (`~/.gemini/antigravity-cli` or
+  `~/.gemini/antigravity`), registers `agent-codewalk` in
+  `~/.gemini/config/mcp_config.json`, installs the owned skill into
+  `~/.gemini/config/skills/agent-codewalk/`, and removes only owned entries on uninstall.
+- **Diagnose Installation** and `scripts/verify-agent-install.mjs` now probe `agy mcp list`
+  to confirm Antigravity actually loads the companion.
+- Add `antigravity` to `agentCodeWalk.preferredAgent` and auto-detection, invoking `agy`
+  in read-only plan mode with session-scoped MCP permissions for branch walkthroughs.
+- Extend `walkthrough-v1.schema.json`, the Rust companion, and the extension validator with
+  `agent.kind: "antigravity"`.
+
 ## 0.9.0
 
 ### On-demand branch diff walkthroughs

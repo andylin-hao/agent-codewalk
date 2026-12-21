@@ -30,6 +30,12 @@ describe("detectLocalAgent", () => {
     expect(
       await detectLocalAgent("claude-code", (name) => Promise.resolve(name === "claude")),
     ).toBe("claude-code");
+    expect(
+      await detectLocalAgent("antigravity", (name) => Promise.resolve(name === "agy")),
+    ).toBe("antigravity");
+    expect(await detectLocalAgent("auto", (name) => Promise.resolve(name === "agy"))).toBe(
+      "antigravity",
+    );
     expect(await detectLocalAgent("opencode", () => Promise.resolve(false))).toBeUndefined();
     expect(await detectLocalAgent("auto", () => Promise.resolve(false))).toBeUndefined();
   });
@@ -38,11 +44,12 @@ describe("detectLocalAgent", () => {
     expect(agentDisplayName("claude-code")).toBe("Claude Code");
     expect(agentDisplayName("codex")).toBe("Codex");
     expect(agentDisplayName("opencode")).toBe("OpenCode");
+    expect(agentDisplayName("antigravity")).toBe("Antigravity");
   });
 });
 
 describe("buildCliInvocation", () => {
-  it("builds read-only non-interactive arguments for Claude Code, Codex, and OpenCode", () => {
+  it("builds read-only non-interactive arguments for Claude Code, Codex, OpenCode, and Antigravity", () => {
     const claudeBranch = buildCliInvocation("claude-code", "/repo", "walkthrough", "hi");
     expect(claudeBranch.command).toBe("claude");
     expect(claudeBranch.args).toContain("-p");
@@ -62,6 +69,24 @@ describe("buildCliInvocation", () => {
     const opencode = buildCliInvocation("opencode", "/repo", "walkthrough", "go");
     expect(opencode.command).toBe("opencode");
     expect(opencode.args).toEqual(["run", "--format", "default", "go"]);
+
+    const agyBranch = buildCliInvocation("antigravity", "/repo", "walkthrough", "walk branch");
+    expect(agyBranch.command).toBe("agy");
+    expect(agyBranch.args).toEqual([
+      "--output-format",
+      "text",
+      "--mode",
+      "plan",
+      "--settings",
+      '{"permissions":{"allow":["mcp(agent-codewalk/*)"]}}',
+      "-p",
+      "walk branch",
+    ]);
+    expect(agyBranch.stdinText).toBeUndefined();
+
+    const agyQa = buildCliInvocation("antigravity", "/repo", "question", "why?");
+    expect(agyQa.command).toBe("agy");
+    expect(agyQa.args).toEqual(["--output-format", "text", "--mode", "plan", "-p", "why?"]);
   });
 });
 

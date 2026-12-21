@@ -44,6 +44,13 @@ describe("thread storage and validation", () => {
       createdAt: "2026-01-01T00:00:01Z",
       agent: "claude-code",
     });
+    threads = appendThreadMessage(threads, "s1", {
+      id: "m3",
+      role: "assistant",
+      text: "Confirmed against downstream callers.",
+      createdAt: "2026-01-01T00:00:02Z",
+      agent: "antigravity",
+    });
     threads = toggleMessagePin(threads, "s1", "m2");
     threads = withReviewState(threads, "s1", "question");
     await saveThreads(workspace.workspaceRoot, threads);
@@ -52,6 +59,7 @@ describe("thread storage and validation", () => {
     expect(loaded.targets.s1?.reviewState).toBe("question");
     expect(loaded.targets.s1?.messages[1]?.pinned).toBe(true);
     expect(loaded.targets.s1?.messages[1]?.agent).toBe("claude-code");
+    expect(loaded.targets.s1?.messages[2]?.agent).toBe("antigravity");
 
     const unpinned = toggleMessagePin(loaded, "s1", "m2");
     expect(unpinned.targets.s1?.messages[1]?.pinned).toBe(false);

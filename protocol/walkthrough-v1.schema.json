@@ -44,7 +44,7 @@
       "additionalProperties": false,
       "required": ["kind"],
       "properties": {
-        "kind": { "enum": ["codex", "claude-code", "opencode", "other"] },
+        "kind": { "enum": ["codex", "claude-code", "opencode", "antigravity", "other"] },
         "sessionId": { "type": "string", "minLength": 1 }
       }
     },

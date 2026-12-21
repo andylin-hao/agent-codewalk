@@ -27,7 +27,7 @@ AI 编程 Agent 往往很快就能完成任务，但交付结果通常只有一�
 
 Agent CodeWalk 把讲解带回代码现场。任务完成后，它会在 VS Code 或 Cursor 中依次打开相关文件，高亮对应代码，并说明这段代码做了什么、为什么这样改、接下来该看哪里。你看到的不再是一串零散的文件名，而是一条可以跟着走的阅读路径。
 
-它不需要额外配置模型，也不需要 API Key。讲解由你已经在使用的 Codex、Claude Code 或 OpenCode 生成；扩展和本地 MCP 配套程序负责记录改动、校验覆盖范围，并在编辑器中展示结果。
+它不需要额外配置模型，也不需要 API Key。讲解由你已经在使用的 Codex、Claude Code、OpenCode 或 Antigravity 生成；扩展和本地 MCP 配套程序负责记录改动、校验覆盖范围，并在编辑器中展示结果。
 
 ## 它适合解决什么问题
 
@@ -86,7 +86,7 @@ VSIX 适合离线安装或固定版本，但不会走扩展市场的常规自动
 
 ## 第一次使用：接入你的 Agent
 
-编辑器扩展负责展示走读内容。要让 Codex、Claude Code 或 OpenCode 在任务结束后自动发布讲解，还需要完成一次本地接入：
+编辑器扩展负责展示走读内容。要让 Codex、Claude Code、OpenCode 或 Antigravity 在任务结束后自动发布讲解，还需要完成一次本地接入：
 
 1. 打开命令面板，运行 **Agent CodeWalk: Setup Agent Integrations**。
 2. 先查看确认窗口。这里会列出配套程序的安装位置，以及准备修改的配置、skill 和 hook 文件。
@@ -102,7 +102,7 @@ VSIX 适合离线安装或固定版本，但不会走扩展市场的常规自动
 
 ### 按需一键讲解当前 Git 分支
 
-点击侧边栏或源代码管理栏中的 **讲解当前分支**（或运行 **Agent CodeWalk: 讲解分支 Diff（选择基线）...** 自选对比基线与视角）。扩展会以只读模式调用你本机已安装的 Claude Code、Codex 或 OpenCode CLI，基于 `merge-base(baseRef, HEAD)` 生成**纯核心脉络**分支讲解：
+点击侧边栏或源代码管理栏中的 **讲解当前分支**（或运行 **Agent CodeWalk: 讲解分支 Diff（选择基线）...** 自选对比基线与视角）。扩展会以只读模式调用你本机已安装的 Claude Code、Codex、OpenCode 或 Antigravity CLI，基于 `merge-base(baseRef, HEAD)` 生成**纯核心脉络**分支讲解：
 
 - 打开后先进入 **总体设计** 导读页：清晰呈现要解决的问题、总体设计思路、关键 Review 关注点以及可点击跳转的本地架构脉络图。
 - 用顶层概念章节串联设计主线，每个代码块附带面包屑定位、角色标签、卡片内行内 Diff 预览以及完整的修改前对比。
@@ -203,7 +203,7 @@ Agent CodeWalk 采用本地优先（local-first）设计：
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |
 | `agentCodeWalk.trigger` | `manual` | 默认按需触发且空闲零 hook 开销（`manual`），或每次改动后自动发布（`auto`） |
-| `agentCodeWalk.preferredAgent` | `auto` | 一键分支讲解与追问优先使用的本机 Agent CLI（`auto`、`claude-code`、`codex`、`opencode`） |
+| `agentCodeWalk.preferredAgent` | `auto` | 一键分支讲解与追问优先使用的本机 Agent CLI（`auto`、`claude-code`、`codex`、`opencode`、`antigravity`） |
 | `agentCodeWalk.branchWalkthroughStyle` | `core` | 分支讲解默认视角：`core`（核心脉络）、`review`（深度 Review）或 `onboarding`（新人导读） |
 | `agentCodeWalk.initialDepth` | `1` | 第一次打开时，流程图默认展开的层数 |
 | `agentCodeWalk.notifyOnPublish` | `true` | 收到新的代码走读时是否显示通知 |

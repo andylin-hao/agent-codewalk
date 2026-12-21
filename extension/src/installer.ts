@@ -19,9 +19,9 @@ import { withFileTransaction } from "./file-transaction.js";
 
 const PRODUCT = "agent-codewalk";
 /** The release this extension ships, and the companion version it installs. */
-export const VERSION = "0.9.0";
+export const VERSION = "0.9.1";
 
-type AgentName = "Codex" | "Claude Code" | "OpenCode";
+type AgentName = "Codex" | "Claude Code" | "OpenCode" | "Antigravity";
 
 export interface AgentTarget {
   readonly name: AgentName;
@@ -176,6 +176,11 @@ export class IntegrationInstaller {
     for (const openCodePath of openCodeConfigCandidates(this.home)) {
       await removeJsonConfiguration(openCodePath, ["mcp", PRODUCT], manifest.companionPath);
     }
+    await removeJsonConfiguration(
+      path.join(this.home, ".gemini", "config", "mcp_config.json"),
+      ["mcpServers", PRODUCT],
+      manifest.companionPath,
+    );
     await fs.rm(path.join(dataDirectory(), "bin"), { recursive: true, force: true });
     await fs.rm(manifestPath(), { force: true });
     await vscode.window.showInformationMessage("Agent CodeWalk Agent integrations were removed.");
@@ -290,6 +295,16 @@ export async function detectedTargets(home: string): Promise<AgentTarget[]> {
       skillPath: path.join(home, ".agents", "skills", PRODUCT),
       detectPaths: [path.dirname(await preferredOpenCodeConfig(home))],
     },
+    {
+      name: "Antigravity",
+      executable: "agy",
+      configPath: path.join(home, ".gemini", "config", "mcp_config.json"),
+      skillPath: path.join(home, ".gemini", "config", "skills", PRODUCT),
+      detectPaths: [
+        path.join(home, ".gemini", "antigravity-cli"),
+        path.join(home, ".gemini", "antigravity"),
+      ],
+    },
   ];
   const targets: AgentTarget[] = [];
   for (const definition of definitions) {
@@ -335,6 +350,12 @@ async function configureTarget(target: AgentTarget, companionPath: string): Prom
         type: "local",
         command: [companionPath],
         enabled: true,
+      });
+      break;
+    case "Antigravity":
+      await updateJsonConfiguration(target.configPath, ["mcpServers", PRODUCT], {
+        command: companionPath,
+        args: [],
       });
       break;
   }

@@ -1104,7 +1104,12 @@ function configuredPreferredAgent(): PreferredAgent {
   const value = vscode.workspace
     .getConfiguration("agentCodeWalk")
     .get<string>("preferredAgent", "auto");
-  if (value === "claude-code" || value === "codex" || value === "opencode") {
+  if (
+    value === "claude-code" ||
+    value === "codex" ||
+    value === "opencode" ||
+    value === "antigravity"
+  ) {
     return value;
   }
   return "auto";

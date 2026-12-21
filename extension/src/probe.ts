@@ -27,6 +27,7 @@ export const AGENT_PROBES: readonly AgentProbe[] = [
   { name: "Codex", command: "codex", args: ["mcp", "list"] },
   { name: "Claude Code", command: "claude", args: ["mcp", "list"] },
   { name: "OpenCode", command: "opencode", args: ["mcp", "list"] },
+  { name: "Antigravity", command: "agy", args: ["mcp", "list"] },
 ];
 
 export type CommandRunner = (

@@ -4,7 +4,7 @@
 //! suite pins the Rust half: which documents deserialize, and which are rejected before
 //! they ever reach the editor.
 
-use agent_codewalk_mcp::model::Walkthrough;
+use agent_codewalk_mcp::model::{AgentKind, Walkthrough};
 use serde_json::Value;
 
 const VALID_MINIMAL: &str = include_str!("../../../protocol/fixtures/valid-minimal.json");
@@ -94,6 +94,16 @@ fn round_trips_a_published_walkthrough() {
             .unwrap()
             .normalized_hash
     );
+}
+
+#[test]
+fn accepts_antigravity_agent_kind() {
+    let mut base = negative_fixture()["base"].clone();
+    base["agent"]["kind"] = Value::String("antigravity".to_owned());
+    let walkthrough: Walkthrough = serde_json::from_value(base).unwrap();
+    assert_eq!(walkthrough.agent.kind, AgentKind::Antigravity);
+    let encoded = serde_json::to_value(&walkthrough).unwrap();
+    assert_eq!(encoded["agent"]["kind"], "antigravity");
 }
 
 fn negative_fixture() -> Value {

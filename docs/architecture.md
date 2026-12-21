@@ -9,7 +9,7 @@ explanation back on the source.
 
 ```mermaid
 flowchart LR
-  User[User] --> Agent[Codex, Claude Code, or OpenCode]
+  User[User] --> Agent[Codex, Claude Code, OpenCode, or Antigravity]
   Skill[Portable Agent CodeWalk skill] -. guides .-> Agent
   Agent <-->|local stdio MCP| Companion[Rust MCP companion]
   Companion -->|atomic JSON session| Store[Local Agent CodeWalk data]
@@ -65,7 +65,7 @@ Git branch relative to its merge base (`merge-base(baseRef, HEAD)` to working tr
 
 1. The user clicks **Explain current branch** (or **Explain Branch Diff (Choose Base)...**)
    in the sidebar or SCM toolbar. The extension invokes the user's locally installed agent
-   CLI (`claude`, `codex`, or `opencode`) in read-only mode—no extra API keys or hosted
+   CLI (`claude`, `codex`, `opencode`, or `agy`) in read-only mode—no extra API keys or hosted
    services are used.
 2. The agent calls `inspect_branch_diff` to get the branch name, resolved `baseRef`,
    `mergeBase`, commit subjects, changed files, line counts, and exact text hunks.
@@ -210,6 +210,7 @@ installed agents, previews its write plan, and then configures supported user-le
 | Codex | `~/.codex/config.toml` | `~/.agents/skills/agent-codewalk/` |
 | Claude Code | `~/.claude.json` plus owned lifecycle hook in `~/.claude/settings.json` | `~/.claude/skills/agent-codewalk/` |
 | OpenCode | preferred user `opencode.json` / `opencode.jsonc` | `~/.agents/skills/agent-codewalk/` |
+| Antigravity | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/skills/agent-codewalk/` |
 
 Configuration edits are transactional. Existing files receive `.agent-codewalk.bak`
 backups, an ownership marker is installed with each skill, and an unowned same-name entry

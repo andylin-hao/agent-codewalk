@@ -1,7 +1,7 @@
-export type AgentKind = "codex" | "claude-code" | "opencode" | "other";
+export type AgentKind = "codex" | "claude-code" | "opencode" | "antigravity" | "other";
 
 /** Agent CLIs the extension can invoke locally for branch walkthroughs and Q&A. */
-export type LocalCliAgent = "claude-code" | "codex" | "opencode";
+export type LocalCliAgent = "claude-code" | "codex" | "opencode" | "antigravity";
 
 /** User preference for choosing a local agent CLI. */
 export type PreferredAgent = "auto" | LocalCliAgent;

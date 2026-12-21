@@ -49,7 +49,7 @@ Installing the VSIX adds the editor UI, but it does not silently edit agent conf
 Run **Agent CodeWalk: Setup Agent Integrations**, review the planned user-level paths, and
 choose **Install**.
 
-Setup configures only agents it detects. If you installed Codex, Claude Code, or OpenCode
+Setup configures only agents it detects. If you installed Codex, Claude Code, OpenCode, or Antigravity
 after the first setup, run the command again.
 
 ### The agent session is older than the installation
@@ -80,6 +80,7 @@ directory exists:
 | Codex | `~/.agents/skills/agent-codewalk/` |
 | Claude Code | `~/.claude/skills/agent-codewalk/` |
 | OpenCode | `~/.agents/skills/agent-codewalk/` |
+| Antigravity | `~/.gemini/config/skills/agent-codewalk/` |
 
 If another file already occupied that path without the Agent CodeWalk ownership marker,
 setup deliberately skipped the integration instead of overwriting it. Move or rename the
@@ -104,6 +105,7 @@ Confirm that the relevant command works in the environment where the extension h
 codex --version
 claude --version
 opencode --version
+agy --help
 ```
 
 On Remote SSH or WSL, an extension running in the workspace host sees the remote/WSL home

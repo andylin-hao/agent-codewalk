@@ -60,12 +60,13 @@ export interface AgentRunResult {
   readonly text: string;
 }
 
-const AGENT_ORDER: readonly LocalCliAgent[] = ["claude-code", "codex", "opencode"];
+const AGENT_ORDER: readonly LocalCliAgent[] = ["claude-code", "codex", "opencode", "antigravity"];
 
 const EXECUTABLES: Readonly<Record<LocalCliAgent, string>> = {
   "claude-code": "claude",
   codex: "codex",
   opencode: "opencode",
+  antigravity: "agy",
 };
 
 /** Human-readable display label for a local CLI agent. */
@@ -77,6 +78,8 @@ export function agentDisplayName(agent: LocalCliAgent): string {
       return "Codex";
     case "opencode":
       return "OpenCode";
+    case "antigravity":
+      return "Antigravity";
   }
 }
 
@@ -154,6 +157,20 @@ export function buildCliInvocation(
         command: "opencode",
         args: ["run", "--format", "default", prompt],
       };
+    case "antigravity": {
+      const args = ["--output-format", "text", "--mode", "plan"];
+      if (mode === "walkthrough") {
+        args.push(
+          "--settings",
+          JSON.stringify({ permissions: { allow: ["mcp(agent-codewalk/*)"] } }),
+        );
+      }
+      args.push("-p", prompt);
+      return {
+        command: "agy",
+        args,
+      };
+    }
   }
 }
 
@@ -415,8 +432,8 @@ function missingAgentMessage(preferred: PreferredAgent, language: string): strin
   const chinese = language.toLowerCase().startsWith("zh");
   if (preferred === "auto") {
     return chinese
-      ? "未检测到本机已安装的 Claude Code、Codex 或 OpenCode CLI。请先安装其中之一并运行「配置 Agent 集成」。"
-      : "No local Claude Code, Codex, or OpenCode CLI was found on PATH. Install one and run Setup Agent Integrations first.";
+      ? "未检测到本机已安装的 Claude Code、Codex、OpenCode 或 Antigravity CLI。请先安装其中之一并运行「配置 Agent 集成」。"
+      : "No local Claude Code, Codex, OpenCode, or Antigravity CLI was found on PATH. Install one and run Setup Agent Integrations first.";
   }
   const name = agentDisplayName(preferred);
   return chinese

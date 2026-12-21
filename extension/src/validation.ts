@@ -94,7 +94,7 @@ export function parseWalkthrough(value: unknown): Walkthrough {
     agent: {
       kind: enumeration(
         agent.kind,
-        ["codex", "claude-code", "opencode", "other"] as const,
+        ["codex", "claude-code", "opencode", "antigravity", "other"] as const,
         "agent.kind",
       ) satisfies AgentKind,
       ...(agent.sessionId === undefined

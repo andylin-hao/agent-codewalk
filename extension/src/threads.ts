@@ -128,6 +128,7 @@ function parseMessage(value: unknown): ThreadMessage | undefined {
     obj.agent === "codex" ||
     obj.agent === "claude-code" ||
     obj.agent === "opencode" ||
+    obj.agent === "antigravity" ||
     obj.agent === "other"
       ? obj.agent
       : undefined;

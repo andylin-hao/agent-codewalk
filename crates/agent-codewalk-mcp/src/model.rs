@@ -9,6 +9,7 @@ pub enum AgentKind {
     Codex,
     ClaudeCode,
     Opencode,
+    Antigravity,
     #[default]
     Other,
 }

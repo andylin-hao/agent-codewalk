@@ -37,6 +37,12 @@ const agents = [
     args: ["mcp", "list"],
     skillPath: "~/.agents/skills/agent-codewalk",
   },
+  {
+    name: "Antigravity",
+    command: "agy",
+    args: ["mcp", "list"],
+    skillPath: "~/.gemini/config/skills/agent-codewalk",
+  },
 ];
 
 let failures = 0;

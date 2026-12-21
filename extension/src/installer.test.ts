@@ -117,6 +117,21 @@ describe("detectedTargets", () => {
     const [target] = await detectedTargets(harness.home);
     expect(target?.hookPath).toBe(path.join(harness.home, ".claude", "settings.json"));
   });
+
+  it("detects Antigravity from its CLI or desktop directory, not from bare ~/.gemini", async () => {
+    await createAgentDirectories(".gemini");
+    expect(await detectedTargets(harness.home)).toEqual([]);
+
+    await createAgentDirectories(".gemini/antigravity-cli");
+    const [target] = await detectedTargets(harness.home);
+    expect(target?.name).toBe("Antigravity");
+    expect(target?.executable).toBe("agy");
+    expect(target?.configPath).toBe(path.join(harness.home, ".gemini", "config", "mcp_config.json"));
+    expect(target?.skillPath).toBe(
+      path.join(harness.home, ".gemini", "config", "skills", "agent-codewalk"),
+    );
+    expect(target?.hookPath).toBeUndefined();
+  });
 });
 
 describe("IntegrationInstaller.setup", () => {
@@ -213,8 +228,55 @@ describe("IntegrationInstaller.setup", () => {
     expect(mockState.shownMessages.at(-1)).toContain("Codex was skipped");
   });
 
+  it("configures Antigravity MCP config and owned skill while preserving existing servers", async () => {
+    await createAgentDirectories(".gemini/antigravity", ".gemini/config");
+    const existingMcp =
+      '{\n  "mcpServers": {\n    "other-mcp": { "command": "npx", "args": ["-y", "other"] }\n  }\n}\n';
+    await fs.writeFile(
+      path.join(harness.home, ".gemini", "config", "mcp_config.json"),
+      existingMcp,
+      "utf8",
+    );
+    mockState.informationResponses.push("Install", undefined);
+
+    await harness.installer.setup();
+
+    const updated = await readFile(".gemini", "config", "mcp_config.json");
+    const parsed = JSON.parse(updated) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    expect(parsed.mcpServers["other-mcp"]?.command).toBe("npx");
+    expect(parsed.mcpServers["agent-codewalk"]?.command).toContain("agent-codewalk-mcp");
+    expect(parsed.mcpServers["agent-codewalk"]?.args).toEqual([]);
+    expect(await readFile(".gemini", "config", "mcp_config.json.agent-codewalk.bak")).toBe(
+      existingMcp,
+    );
+    expect(
+      await exists(
+        path.join(harness.home, ".gemini", "config", "skills", "agent-codewalk", "SKILL.md"),
+      ),
+    ).toBe(true);
+    expect(
+      await exists(
+        path.join(
+          harness.home,
+          ".gemini",
+          "config",
+          "skills",
+          "agent-codewalk",
+          ".agent-codewalk-owner.json",
+        ),
+      ),
+    ).toBe(true);
+  });
+
   it("configures several agents in one run", async () => {
-    await createAgentDirectories(".codex", ".claude", ".config/opencode");
+    await createAgentDirectories(
+      ".codex",
+      ".claude",
+      ".config/opencode",
+      ".gemini/antigravity-cli",
+    );
     mockState.informationResponses.push("Install", undefined);
 
     await harness.installer.setup();
@@ -222,8 +284,13 @@ describe("IntegrationInstaller.setup", () => {
     expect(mockState.shownMessages.at(-1)).toContain("Codex");
     expect(mockState.shownMessages.at(-1)).toContain("Claude Code");
     expect(mockState.shownMessages.at(-1)).toContain("OpenCode");
+    expect(mockState.shownMessages.at(-1)).toContain("Antigravity");
     const openCode: unknown = JSON.parse(await readFile(".config", "opencode", "opencode.json"));
     expect(JSON.stringify(openCode)).toContain("agent-codewalk");
+    const antigravity: unknown = JSON.parse(
+      await readFile(".gemini", "config", "mcp_config.json"),
+    );
+    expect(JSON.stringify(antigravity)).toContain("agent-codewalk");
   });
 
   it("prefers the build for this machine over a flat one", async () => {
@@ -305,6 +372,27 @@ describe("IntegrationInstaller.uninstall", () => {
     ).toBe(false);
   });
 
+  it("removes only the owned Antigravity entry and skill", async () => {
+    await createAgentDirectories(".gemini/antigravity-cli", ".gemini/config");
+    await fs.writeFile(
+      path.join(harness.home, ".gemini", "config", "mcp_config.json"),
+      '{\n  "mcpServers": {\n    "keep-me": { "command": "keep", "args": [] }\n  }\n}\n',
+      "utf8",
+    );
+    mockState.informationResponses.push("Install", undefined);
+    await harness.installer.setup();
+    mockState.warningResponses.push("Remove");
+
+    await harness.installer.uninstall();
+
+    const updated = await readFile(".gemini", "config", "mcp_config.json");
+    expect(updated).toContain('"keep-me"');
+    expect(updated).not.toContain('"agent-codewalk"');
+    expect(
+      await exists(path.join(harness.home, ".gemini", "config", "skills", "agent-codewalk")),
+    ).toBe(false);
+  });
+
   it("removes the Codex hooks it added, and nothing else", async () => {
     await createAgentDirectories(".codex");
     await fs.writeFile(
@@ -356,5 +444,6 @@ describe("IntegrationInstaller.diagnose", () => {
     expect(lines).toContain("Configured agents: Codex");
     expect(lines).toContain("Claude Code: claude mcp list lists agent-codewalk");
     expect(lines).toContain("Codex: codex mcp list did not list agent-codewalk");
+    expect(lines).toContain("Antigravity: agy mcp list did not list agent-codewalk");
   });
 });

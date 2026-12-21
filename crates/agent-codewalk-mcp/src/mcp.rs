@@ -198,7 +198,7 @@ fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "goal": { "type": "string", "minLength": 1 },
                     "title": { "type": "string" },
-                    "agent": { "enum": ["codex", "claude-code", "opencode", "other"] },
+                    "agent": { "enum": ["codex", "claude-code", "opencode", "antigravity", "other"] },
                     "sessionId": { "type": "string", "minLength": 1 }
                 }
             }
@@ -217,7 +217,7 @@ fn tool_definitions() -> Vec<Value> {
                     "summary": { "type": "string", "minLength": 1, "maxLength": 10000 },
                     "overview": overview_schema(),
                     "goal": { "type": "string", "minLength": 1, "description": "Original task goal used only for a degraded publication without taskId." },
-                    "agent": { "enum": ["codex", "claude-code", "opencode", "other"] },
+                    "agent": { "enum": ["codex", "claude-code", "opencode", "antigravity", "other"] },
                     "sessionId": { "type": "string", "minLength": 1 },
                     "steps": steps_schema()
                 }
@@ -236,7 +236,7 @@ fn tool_definitions() -> Vec<Value> {
                     "summary": { "type": "string", "minLength": 1, "maxLength": 10000, "description": "The answer in a few sentences, for a reader who has not opened a file yet." },
                     "topic": { "type": "string", "minLength": 1, "description": "The question this explanation answers, in the user's terms." },
                     "overview": overview_schema(),
-                    "agent": { "enum": ["codex", "claude-code", "opencode", "other"] },
+                    "agent": { "enum": ["codex", "claude-code", "opencode", "antigravity", "other"] },
                     "sessionId": { "type": "string", "minLength": 1 },
                     "steps": steps_schema()
                 }
@@ -287,7 +287,7 @@ fn branch_publish_tool() -> Value {
                 "summary": { "type": "string", "minLength": 1, "maxLength": 10000 },
                 "overview": overview_schema(),
                 "goal": { "type": "string", "minLength": 1 },
-                "agent": { "enum": ["codex", "claude-code", "opencode", "other"] },
+                "agent": { "enum": ["codex", "claude-code", "opencode", "antigravity", "other"] },
                 "sessionId": { "type": "string", "minLength": 1 },
                 "steps": steps_schema()
             }
@@ -539,5 +539,43 @@ mod tests {
         .unwrap();
         assert_eq!(response["result"]["isError"], true);
         assert!(response["result"]["content"][0]["text"].is_string());
+    }
+
+    #[test]
+    fn advertises_antigravity_agent_kind_in_tool_schemas() {
+        let workspace = tempdir().unwrap();
+        let state = tempdir().unwrap();
+        let service = CodeWalkService::new(
+            workspace.path(),
+            Storage::new(state.path().to_owned()).unwrap(),
+        )
+        .unwrap();
+        let response = handle_request(
+            &service,
+            &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+        )
+        .unwrap();
+        let tools = response["result"]["tools"].as_array().unwrap();
+        for tool_name in [
+            "begin_task",
+            "publish_walkthrough",
+            "publish_explanation",
+            "publish_branch_walkthrough",
+        ] {
+            let tool = tools
+                .iter()
+                .find(|entry| entry["name"] == tool_name)
+                .expect("expected tool definition");
+            let values: Vec<&str> = tool["inputSchema"]["properties"]["agent"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            assert!(
+                values.contains(&"antigravity"),
+                "{tool_name} must accept agent kind antigravity"
+            );
+        }
     }
 }

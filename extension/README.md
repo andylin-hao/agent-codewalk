@@ -23,7 +23,7 @@
 
 ![Agent CodeWalk product preview](https://raw.githubusercontent.com/andylin-hao/agent-codewalk/main/extension/media/hero.png)
 
-Agent CodeWalk lets you read what Codex, Claude Code, or OpenCode changed—or what it
+Agent CodeWalk lets you read what Codex, Claude Code, OpenCode, or Antigravity changed—or what it
 explained—as a walkthrough inside VS Code, Cursor, VSCodium, and compatible desktop
 editors. Every step opens the relevant file, highlights the exact block, and keeps the
 agent's reasoning beside the code instead of leaving you to hunt through a chat
@@ -74,7 +74,7 @@ universal package that suits any of them and SHA-256 checksums.
 
 1. Run **Agent CodeWalk: Setup Agent Integrations** from the Command Palette.
 2. Review the exact user-level files shown in the confirmation and choose **Install**.
-3. Restart active Codex, Claude Code, or OpenCode sessions so they load the local MCP
+3. Restart active Codex, Claude Code, OpenCode, or Antigravity sessions so they load the local MCP
    companion and skill.
 4. Run **Agent CodeWalk: Diagnose Installation** if a walkthrough does not appear. The
    command asks each agent which MCP servers it actually loaded.
@@ -154,7 +154,7 @@ in the project repository.
 
 - Desktop VS Code 1.106 or newer, or a compatible Cursor/VSCodium build with Secondary
   Side Bar view containers
-- Codex, Claude Code, or OpenCode installed before running integration setup
+- Codex, Claude Code, OpenCode, or Antigravity installed before running integration setup
 - A platform package matching the machine that runs the extension host
 
 Browser-hosted editors cannot start the local companion. Remote SSH and WSL are

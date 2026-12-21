@@ -28,7 +28,7 @@ chasing file names through a chat transcript, reconstructing execution order, an
 guessing which lines an explanation refers to. Agent CodeWalk puts that missing layer
 inside your editor.
 
-After Codex, Claude Code, or OpenCode finishes, Agent CodeWalk opens the relevant file,
+After Codex, Claude Code, OpenCode, or Antigravity finishes, Agent CodeWalk opens the relevant file,
 highlights the exact block, and explains what changed, why it changed, and what depends
 on it. Ask a question instead of requesting an edit and it can publish the same kind of
 navigable tour through existing code—without changing a file.
@@ -51,7 +51,7 @@ your machine.
 - **Keep control of your machine.** Setup previews every user-level file it will touch,
   creates backups, rolls back failed installs, and never overwrites integrations it does
   not own.
-- **Use the agent and editor you prefer.** Codex, Claude Code, and OpenCode are supported
+- **Use the agent and editor you prefer.** Codex, Claude Code, OpenCode, and Antigravity are supported
   in desktop VS Code, Cursor, VSCodium, and compatible desktop builds.
 
 ## Install
@@ -122,7 +122,7 @@ your machine.
    configuration, skill, or lifecycle-hook file that may change.
 3. Choose **Install**. Each updated configuration is backed up, and a failed agent setup
    is rolled back without undoing successful integrations for other agents.
-4. Restart any running Codex, Claude Code, or OpenCode session. An existing session keeps
+4. Restart any running Codex, Claude Code, OpenCode, or Antigravity session. An existing session keeps
    the companion process it started with and cannot see a newly installed version.
 5. Run **Agent CodeWalk: Diagnose Installation** if you want to confirm that each agent
    actually lists `agent-codewalk`, rather than merely checking that a config file exists.
@@ -138,8 +138,8 @@ Work with your agent normally; you do not need a special prompt.
 
 Click **Explain current branch** in the Agent CodeWalk sidebar or Source Control toolbar
 (or run **Agent CodeWalk: Explain Branch Diff (Choose Base)...** to pick a base ref and
-narrative style). The extension invokes your locally installed Claude Code, Codex, or
-OpenCode CLI in read-only mode to inspect `merge-base(baseRef, HEAD)` and publish a pure
+narrative style). The extension invokes your locally installed Claude Code, Codex,
+OpenCode, or Antigravity CLI in read-only mode to inspect `merge-base(baseRef, HEAD)` and publish a pure
 core-narrative walkthrough:
 
 - Opens on an **Overview** page with the problem statement, overall design, key takeaways,
@@ -276,7 +276,7 @@ restart an active session to change how it behaves.
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `agentCodeWalk.trigger` | `manual` | On-demand walkthroughs with zero idle hook overhead (`manual`), or automatic after every code change (`auto`) |
-| `agentCodeWalk.preferredAgent` | `auto` | Local agent CLI used for one-click branch walkthroughs and follow-up Q&A (`auto`, `claude-code`, `codex`, `opencode`) |
+| `agentCodeWalk.preferredAgent` | `auto` | Local agent CLI used for one-click branch walkthroughs and follow-up Q&A (`auto`, `claude-code`, `codex`, `opencode`, `antigravity`) |
 | `agentCodeWalk.branchWalkthroughStyle` | `core` | Default branch narrative style: `core`, `review`, or `onboarding` |
 | `agentCodeWalk.initialDepth` | `1` | Number of nested levels expanded when a walkthrough opens |
 | `agentCodeWalk.notifyOnPublish` | `true` | Show a notification when a new walkthrough arrives |
