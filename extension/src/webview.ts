@@ -25,6 +25,7 @@ type ViewMessage =
   | { readonly type: "explainBranch" }
   | { readonly type: "explainBranchWithBase" }
   | { readonly type: "explainTopic"; readonly topic: string }
+  | { readonly type: "updateWalkthrough" }
   | { readonly type: "cancelGeneration" }
   | { readonly type: "showOverview" }
   | { readonly type: "startReading" }
@@ -165,6 +166,9 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
       case "explainTopic":
         await this.player.explainTopic(message.topic);
         break;
+      case "updateWalkthrough":
+        await this.player.updateActiveWalkthrough();
+        break;
       case "cancelGeneration":
         this.player.cancelGeneration();
         break;
@@ -211,6 +215,7 @@ export function parseMessage(value: unknown): ViewMessage {
     type === "showDiff" ||
     type === "explainBranch" ||
     type === "explainBranchWithBase" ||
+    type === "updateWalkthrough" ||
     type === "cancelGeneration" ||
     type === "showOverview" ||
     type === "startReading" ||
@@ -409,6 +414,10 @@ export function html(messages: Messages = messagesFor("en")): string {
         <button id="refresh" class="icon" type="button" title="${escapeHtml(messages.reload)}" aria-label="${escapeHtml(messages.reload)}">&#x21bb;</button>
       </div>
       <div id="scope-meta" class="scope-meta muted" hidden></div>
+      <div id="update-banner" class="update-banner" hidden>
+        <span id="update-banner-text" class="update-banner-text"></span>
+        <button id="update-walkthrough" class="primary mini-btn" type="button">${escapeHtml(messages.updateWalkthroughAction)}</button>
+      </div>
       <div class="panel-tabs" role="tablist" aria-label="${escapeHtml(messages.overview)}">
         <button id="tab-overview" type="button" role="tab">${escapeHtml(messages.overviewTab)}</button>
         <button id="tab-step" type="button" role="tab">${escapeHtml(messages.stepsTab)}</button>
@@ -416,6 +425,20 @@ export function html(messages: Messages = messagesFor("en")): string {
     </header>
 
     <section id="overview-panel" class="overview-panel" hidden>
+      <section id="update-summary-card" class="card update-summary-card" hidden>
+        <div class="update-summary-head">
+          <span id="update-summary-heading" class="update-rev-pill"></span>
+          <span id="update-rebased-tag" class="update-rebased-pill" hidden>${escapeHtml(messages.updateRebasedTag)}</span>
+          <span id="update-commit-range" class="update-commit-range muted"></span>
+        </div>
+        <div id="update-summary-text" class="rich-text update-summary-text" hidden></div>
+        <div id="update-stats-chips" class="stat-chips" hidden></div>
+        <details id="update-commits-box" class="fold-block update-commits-box" hidden>
+          <summary id="update-commits-summary"></summary>
+          <ul id="update-commits-list" class="meta-list"></ul>
+        </details>
+      </section>
+
       <div id="overview-stats" class="overview-stats" hidden></div>
 
       <div id="problem-block" class="goal-banner" hidden>
@@ -495,6 +518,7 @@ export function html(messages: Messages = messagesFor("en")): string {
           <div class="badge-group">
             <span id="role-badge" class="badge role" hidden></span>
             <span id="kind" class="badge"></span>
+            <span id="step-update-badge" class="badge" hidden></span>
           </div>
           <div class="card-top-right">
             <span id="position" class="muted"></span>
@@ -643,6 +667,32 @@ function styles(): string {
     .header-row { display: flex; align-items: flex-start; gap: 8px; }
     .header-row h1 { flex: 1; overflow-wrap: anywhere; }
     .scope-meta { font-size: .78em; font-family: var(--vscode-editor-font-family); margin-top: 4px; overflow-wrap: anywhere; }
+    .update-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-top: 7px; padding: 6px 8px; border-radius: 5px; font-size: .82em;
+      border: 1px solid var(--vscode-textLink-foreground);
+      background: var(--vscode-editorWidget-background, rgba(128, 128, 128, .1));
+    }
+    .update-banner-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .update-summary-card { border-left: 3px solid var(--vscode-textLink-foreground); }
+    .update-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+    .update-rev-pill {
+      font-size: .74em; font-weight: 600; padding: 1px 7px; border-radius: 10px;
+      color: var(--vscode-button-foreground); background: var(--vscode-button-background);
+    }
+    .update-rebased-pill {
+      font-size: .72em; font-weight: 600; padding: 1px 6px; border-radius: 8px;
+      color: var(--vscode-editorWarning-foreground); border: 1px solid currentColor;
+    }
+    .update-commit-range { font-size: .78em; font-family: var(--vscode-editor-font-family); }
+    .update-summary-text { font-size: .88em; margin-bottom: 6px; }
+    .update-commits-box { margin: 6px 0 0; }
+    .qa-update-note {
+      font-size: .78em; padding: 5px 8px; margin-bottom: 7px; border-radius: 4px;
+      color: var(--vscode-editorWarning-foreground);
+      border: 1px solid var(--vscode-editorWarning-foreground);
+      background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+    }
     .panel-tabs { display: grid; grid-template-columns: 1fr 1fr; margin-top: 8px; }
     .panel-tabs button { border-radius: 0; font-size: .88em; padding: 5px 8px; }
     .panel-tabs button:first-child { border-radius: 4px 0 0 4px; }
@@ -866,6 +916,10 @@ function styles(): string {
     .badge.modify { color: var(--vscode-gitDecoration-modifiedResourceForeground); }
     .badge.delete { color: var(--vscode-gitDecoration-deletedResourceForeground); }
     .badge.rename { color: var(--vscode-gitDecoration-renamedResourceForeground); }
+    .badge.delta-added { color: var(--vscode-gitDecoration-addedResourceForeground); }
+    .badge.delta-updated { color: var(--vscode-editorWarning-foreground); }
+    .row-tag.delta-added { color: var(--vscode-gitDecoration-addedResourceForeground); border-color: currentColor; }
+    .row-tag.delta-updated { color: var(--vscode-editorWarning-foreground); border-color: currentColor; }
     .pill { flex: none; font-size: .7em; letter-spacing: .04em; text-transform: uppercase; padding: 2px 7px; border-radius: 10px; color: var(--vscode-editorInfo-foreground, var(--vscode-descriptionForeground)); border: 1px solid currentColor; }
 
     .path {
@@ -1173,6 +1227,7 @@ function script(): string {
       input.value = '';
       send('explainTopic', { topic: topic });
     });
+    byId('update-walkthrough').addEventListener('click', () => send('updateWalkthrough'));
     byId('cancel-generation').addEventListener('click', () => send('cancelGeneration'));
     byId('agent-select').addEventListener('change', (event) => {
       send('setPreferredAgent', { agent: event.target.value });
@@ -1361,6 +1416,8 @@ function script(): string {
         scopeMeta.hidden = true;
       }
 
+      renderUpdateBanner();
+
       const isOverview = state.panel === 'overview';
       byId('tab-overview').setAttribute('aria-selected', String(isOverview));
       byId('tab-step').setAttribute('aria-selected', String(!isOverview));
@@ -1542,8 +1599,86 @@ function script(): string {
       select.value = current;
     }
 
+    function shortSha(sha) {
+      return String(sha || '').slice(0, 7);
+    }
+
+    function renderUpdateBanner() {
+      const banner = byId('update-banner');
+      const avail = state.updateAvailable;
+      const running = Boolean(state.generation && state.generation.running);
+      if (!avail || running) {
+        banner.hidden = true;
+        return;
+      }
+      banner.hidden = false;
+      const headShort = shortSha(avail.currentHeadCommit);
+      text(
+        'update-banner-text',
+        avail.rebased
+          ? format(MESSAGES.updateAvailableRebased, headShort)
+          : format(MESSAGES.updateAvailableNotice, avail.newCommitCount, headShort)
+      );
+      byId('update-walkthrough').disabled = running;
+    }
+
+    function renderUpdateSummaryCard() {
+      const card = byId('update-summary-card');
+      const upd = state.update;
+      if (!upd) {
+        card.hidden = true;
+        return;
+      }
+      card.hidden = false;
+      text('update-summary-heading', format(MESSAGES.updateSummaryHeading, upd.revision));
+      byId('update-rebased-tag').hidden = !upd.rebased;
+      text('update-commit-range', shortSha(upd.previousHeadCommit) + ' \u2192 ' + shortSha(upd.headCommit));
+
+      const summaryEl = byId('update-summary-text');
+      if (upd.summary) {
+        summaryEl.hidden = false;
+        renderRichText(summaryEl, upd.summary);
+      } else {
+        summaryEl.hidden = true;
+      }
+
+      const steps = state.steps || [];
+      const added = steps.filter((s) => s.updateStatus === 'added').length;
+      const updated = steps.filter((s) => s.updateStatus === 'updated').length;
+      const shifted = steps.filter((s) => s.updateStatus === 'shifted').length;
+      const statChips = [];
+      if (added > 0) statChips.push({ text: format(MESSAGES.updateStatsAdded, added), cls: 'add' });
+      if (updated > 0) statChips.push({ text: format(MESSAGES.updateStatsUpdated, updated) });
+      if (shifted > 0) statChips.push({ text: format(MESSAGES.updateStatsShifted, shifted) });
+      const chipsEl = byId('update-stats-chips');
+      chipsEl.hidden = statChips.length === 0;
+      chipsEl.replaceChildren.apply(chipsEl, statChips.map((chip) => {
+        const span = document.createElement('span');
+        span.className = 'stat-chip' + (chip.cls ? (' ' + chip.cls) : '');
+        span.textContent = chip.text;
+        return span;
+      }));
+
+      const commits = upd.commits || [];
+      const commitsBox = byId('update-commits-box');
+      commitsBox.hidden = commits.length === 0;
+      if (commits.length > 0) {
+        text('update-commits-summary', format(MESSAGES.updateCommitsHeading, commits.length));
+        const list = byId('update-commits-list');
+        list.replaceChildren.apply(list, commits.map((commit) => {
+          const li = document.createElement('li');
+          const code = document.createElement('code');
+          code.textContent = commit.sha;
+          li.appendChild(code);
+          li.appendChild(document.createTextNode(' ' + commit.subject));
+          return li;
+        }));
+      }
+    }
+
     function renderOverviewPanel() {
       const overview = state.overview;
+      renderUpdateSummaryCard();
       renderOverviewStats();
 
       byId('problem-block').hidden = !(overview && overview.problem);
@@ -2032,6 +2167,19 @@ function script(): string {
       byId('kind').className = 'badge ' + step.changeKind;
       byId('kind').hidden = conceptual && Boolean(step.role);
 
+      const updateBadge = byId('step-update-badge');
+      if (step.updateStatus === 'added') {
+        updateBadge.hidden = false;
+        updateBadge.className = 'badge delta-added';
+        updateBadge.textContent = MESSAGES.updateStatusAdded;
+      } else if (step.updateStatus === 'updated') {
+        updateBadge.hidden = false;
+        updateBadge.className = 'badge delta-updated';
+        updateBadge.textContent = MESSAGES.updateStatusUpdated;
+      } else {
+        updateBadge.hidden = true;
+      }
+
       text('position', format(MESSAGES.stepCounter, state.stepNumber, state.stepCount));
       text('progress-label', state.stepNumber + '/' + state.stepCount);
       byId('bar').style.width = (state.stepCount === 0 ? 0 : (state.stepNumber / state.stepCount) * 100) + '%';
@@ -2389,6 +2537,14 @@ function script(): string {
         btn.className = 'chapter-btn';
         const left = document.createElement('span');
         left.textContent = child.title;
+        if (child.updateStatus === 'added' || child.updateStatus === 'updated') {
+          const tag = document.createElement('span');
+          tag.className = 'row-tag delta-' + child.updateStatus;
+          tag.textContent = child.updateStatus === 'added'
+            ? MESSAGES.updateStatusAdded
+            : MESSAGES.updateStatusUpdated;
+          left.appendChild(tag);
+        }
         const right = document.createElement('span');
         right.className = 'chapter-btn-meta';
         right.textContent = child.path ? (child.path + (child.startLine ? ':' + child.startLine : '')) : '';
@@ -2429,6 +2585,17 @@ function script(): string {
       wrapper.appendChild(header);
 
       if (thread.messages.length > 0) {
+        if (
+          targetId !== OVERVIEW_TARGET_ID &&
+          state.step &&
+          state.step.id === targetId &&
+          state.step.updateStatus === 'updated'
+        ) {
+          const note = document.createElement('div');
+          note.className = 'qa-update-note';
+          note.textContent = MESSAGES.updateQaCodeChangedNotice;
+          wrapper.appendChild(note);
+        }
         const msgList = document.createElement('div');
         msgList.className = 'qa-messages';
         thread.messages.forEach((msg) => {
@@ -2557,7 +2724,8 @@ function script(): string {
             ? MESSAGES.explanationLabel
             : MESSAGES.changeLabel;
         const branchTag = session.branch ? (' [' + session.branch + ']') : '';
-        option.textContent = label + branchTag + '  \u00b7  ' + session.title + '  \u00b7  ' + session.stepCount + ' ' + MESSAGES.stepUnit;
+        const revTag = session.revision ? (' v' + session.revision) : '';
+        option.textContent = label + branchTag + revTag + '  \u00b7  ' + session.title + '  \u00b7  ' + session.stepCount + ' ' + MESSAGES.stepUnit;
         option.selected = session.id === state.activeSessionId;
         return option;
       }));
@@ -2579,6 +2747,14 @@ function script(): string {
     }
 
     function appendStepMetaBadges(label, step) {
+      if (step.updateStatus === 'added' || step.updateStatus === 'updated') {
+        const deltaTag = document.createElement('span');
+        deltaTag.className = 'row-tag delta-' + step.updateStatus;
+        deltaTag.textContent = step.updateStatus === 'added'
+          ? MESSAGES.updateStatusAdded
+          : MESSAGES.updateStatusUpdated;
+        label.appendChild(deltaTag);
+      }
       if (step.messageCount > 0) {
         const count = document.createElement('span');
         count.className = 'row-tag';

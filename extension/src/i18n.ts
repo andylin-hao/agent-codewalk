@@ -32,6 +32,20 @@ export interface Messages {
   readonly generatingTitle: string;
   readonly generatingMetaFiles: string;
   readonly generatingMetaTurns: string;
+  readonly updateWalkthroughAction: string;
+  readonly updateWalkthroughTitle: string;
+  readonly updateAvailableNotice: string;
+  readonly updateAvailableRebased: string;
+  readonly updateSummaryHeading: string;
+  readonly updateRebasedTag: string;
+  readonly updateCommitsHeading: string;
+  readonly updateStatsAdded: string;
+  readonly updateStatsUpdated: string;
+  readonly updateStatsShifted: string;
+  readonly updateStatusAdded: string;
+  readonly updateStatusUpdated: string;
+  readonly updateQaCodeChangedNotice: string;
+  readonly updateUnavailableError: string;
   readonly cancel: string;
   readonly reload: string;
   readonly progressLabel: string;
@@ -165,6 +179,21 @@ const english: Messages = {
   generatingTitle: "Analyzing branch diff and writing walkthrough…",
   generatingMetaFiles: "{0} file(s) read",
   generatingMetaTurns: "turn {0}",
+  updateWalkthroughAction: "Update with new commits",
+  updateWalkthroughTitle: "Inspecting new commits and updating walkthrough…",
+  updateAvailableNotice: "{0} new commit(s) since this walkthrough ({1})",
+  updateAvailableRebased: "History updated (rebased/amended, now {0})",
+  updateSummaryHeading: "Updated in v{0}",
+  updateRebasedTag: "Rebased",
+  updateCommitsHeading: "New commits in this update ({0})",
+  updateStatsAdded: "+{0} added",
+  updateStatsUpdated: "{0} updated",
+  updateStatsShifted: "{0} relocated",
+  updateStatusAdded: "New",
+  updateStatusUpdated: "Updated",
+  updateQaCodeChangedNotice: "This block changed in the latest update; prior Q&A is preserved below.",
+  updateUnavailableError:
+    "This walkthrough has no recorded Git commit to update from. Generate a fresh walkthrough first.",
   cancel: "Cancel",
   reload: "Reload published walkthroughs",
   progressLabel: "Progress",
@@ -328,6 +357,20 @@ const simplifiedChinese: Messages = {
   generatingTitle: "正在分析分支 Diff 并生成脉络讲解…",
   generatingMetaFiles: "已读 {0} 个文件",
   generatingMetaTurns: "第 {0} 轮",
+  updateWalkthroughAction: "基于新提交更新",
+  updateWalkthroughTitle: "正在分析新提交并增量更新讲解…",
+  updateAvailableNotice: "检测到 {0} 个新提交（{1}）",
+  updateAvailableRebased: "提交历史已变更（变基/修改提交，当前 {0}）",
+  updateSummaryHeading: "v{0} 增量更新",
+  updateRebasedTag: "已变基",
+  updateCommitsHeading: "本次更新涵盖的新提交（{0}）",
+  updateStatsAdded: "+{0} 新增",
+  updateStatsUpdated: "{0} 已更新",
+  updateStatsShifted: "{0} 自动重定位",
+  updateStatusAdded: "新增",
+  updateStatusUpdated: "已更新",
+  updateQaCodeChangedNotice: "该步骤代码已随本次新提交更新，下方保留历史追问供参考。",
+  updateUnavailableError: "当前讲解未记录基线提交，无法增量更新，请先重新生成一次讲解。",
   cancel: "取消",
   reload: "重新加载已发布的讲解",
   progressLabel: "进度",

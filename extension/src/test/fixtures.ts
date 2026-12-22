@@ -10,11 +10,13 @@ import type {
   ChangeHunk,
   ChangeKind,
   StepRole,
+  StepUpdateStatus,
   StepVisual,
   Walkthrough,
   WalkthroughKind,
   WalkthroughOverview,
   WalkthroughStep,
+  WalkthroughUpdate,
 } from "../types.js";
 
 export interface StepOptions {
@@ -32,6 +34,7 @@ export interface StepOptions {
   readonly flowAfter?: readonly string[];
   readonly targetAvailable?: boolean;
   readonly previousText?: string;
+  readonly updateStatus?: StepUpdateStatus;
   readonly parentId?: string;
   readonly depth?: number;
 }
@@ -42,6 +45,8 @@ export interface WalkthroughOptions {
   readonly title?: string;
   readonly overview?: WalkthroughOverview;
   readonly branchScope?: BranchScope;
+  readonly sourceCommit?: string;
+  readonly update?: WalkthroughUpdate;
   readonly createdAt?: string;
   readonly degradedBaseline?: boolean;
   readonly uncoveredHunks?: readonly ChangeHunk[];
@@ -89,6 +94,7 @@ export function buildStep(options: StepOptions): WalkthroughStep {
     flowAfter: options.flowAfter ?? [],
     targetAvailable: anchored ? (options.targetAvailable ?? true) : false,
     ...(options.previousText === undefined ? {} : { previousText: options.previousText }),
+    ...(options.updateStatus === undefined ? {} : { updateStatus: options.updateStatus }),
   };
 }
 
@@ -110,6 +116,8 @@ export function buildWalkthrough(
     summary: "The helper is now consulted before start-up.",
     ...(options.overview === undefined ? {} : { overview: options.overview }),
     ...(options.branchScope === undefined ? {} : { branchScope: options.branchScope }),
+    ...(options.sourceCommit === undefined ? {} : { sourceCommit: options.sourceCommit }),
+    ...(options.update === undefined ? {} : { update: options.update }),
     agent: { kind: "claude-code" },
     task: {
       id: "task-1",

@@ -29,6 +29,134 @@ pub(crate) struct BranchDiffData {
     pub renamed: BTreeSet<String>,
 }
 
+/// Authoritative commit delta computed between a previously published walkthrough commit
+/// and the current repository `HEAD` (plus optional working-tree edits).
+#[derive(Debug)]
+pub(crate) struct CommitDeltaData {
+    pub branch: String,
+    pub previous_head_commit: String,
+    pub head_commit: String,
+    pub rebased: bool,
+    pub commits: Vec<BranchCommit>,
+    pub files: Vec<BranchFileSummary>,
+    pub diff: DiffResult,
+}
+
+/// Returns the current Git `HEAD` commit SHA when inside a Git repository with commits.
+pub(crate) fn current_head_commit(workspace_root: &Path) -> Option<String> {
+    git_output(workspace_root, &["rev-parse", "HEAD"])
+        .ok()
+        .map(|output| output.trim().to_owned())
+        .filter(|sha| !sha.is_empty())
+}
+
+/// Computes the incremental diff between `previous_head` and the current `HEAD` (or live
+/// working tree when `include_working_tree` is true).
+///
+/// Handles both fast-forward commits and amended/rebased history safely.
+///
+/// # Errors
+///
+/// Returns an error if the workspace is not a Git repository, `previous_head` is invalid or
+/// no longer exists in Git, or Git diff inspection fails.
+pub(crate) fn calculate_commit_delta(
+    workspace_root: &Path,
+    previous_head: &str,
+    include_working_tree: bool,
+) -> Result<CommitDeltaData> {
+    validate_git_ref(previous_head)?;
+    let git_root = git_output(workspace_root, &["rev-parse", "--show-toplevel"])
+        .map(|output| PathBuf::from(output.trim()))
+        .map_err(|_| {
+            CodeWalkError::InvalidRequest(
+                "incremental walkthrough updates require a Git repository".to_owned(),
+            )
+        })?;
+    let head_commit = git_output(workspace_root, &["rev-parse", "HEAD"])
+        .map(|output| output.trim().to_owned())
+        .map_err(|_| {
+            CodeWalkError::InvalidRequest(
+                "the Git repository has no commits yet; commit at least once to update".to_owned(),
+            )
+        })?;
+    let resolved_previous = git_output(
+        workspace_root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{previous_head}^{{commit}}"),
+        ],
+    )
+    .map(|output| output.trim().to_owned())
+    .map_err(|_| {
+        CodeWalkError::InvalidRequest(format!(
+            "recorded commit `{previous_head}` is no longer present in this repository; publish a fresh walkthrough instead"
+        ))
+    })?;
+    let branch = git_output(workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map_or_else(|_| "HEAD".to_owned(), |output| output.trim().to_owned());
+
+    let is_ancestor = resolved_previous == head_commit
+        || git_output(
+            workspace_root,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                &resolved_previous,
+                &head_commit,
+            ],
+        )
+        .is_ok();
+    let rebased = !is_ancestor;
+    let commits = if resolved_previous == head_commit {
+        Vec::new()
+    } else if is_ancestor {
+        collect_commits(workspace_root, &resolved_previous, &head_commit)
+    } else if let Ok(common) = git_output(
+        workspace_root,
+        &["merge-base", &resolved_previous, &head_commit],
+    ) {
+        collect_commits(workspace_root, common.trim(), &head_commit)
+    } else {
+        Vec::new()
+    };
+
+    let renamed = detect_branch_renames(
+        workspace_root,
+        &resolved_previous,
+        &head_commit,
+        include_working_tree,
+    );
+    let changed_paths = collect_branch_paths(
+        workspace_root,
+        &resolved_previous,
+        &head_commit,
+        include_working_tree,
+    )?;
+    let collected = collect_file_diffs(
+        &BranchContext {
+            workspace_root,
+            git_root: &git_root,
+            merge_base: &resolved_previous,
+            head_commit: &head_commit,
+            include_working_tree,
+            renamed: &renamed,
+        },
+        changed_paths,
+    )?;
+
+    Ok(CommitDeltaData {
+        branch,
+        previous_head_commit: resolved_previous,
+        head_commit,
+        rebased,
+        commits,
+        files: collected.files,
+        diff: collected.diff,
+    })
+}
+
 /// Computes the Git diff for the current branch relative to its merge base.
 ///
 /// # Errors

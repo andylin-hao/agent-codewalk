@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { EMPTY_BRANCH_INFO, inspectGitBranch, isSafeGitRef, type GitRunner } from "./git.js";
+import {
+  EMPTY_BRANCH_INFO,
+  inspectGitBranch,
+  inspectWalkthroughUpdates,
+  isSafeGitRef,
+  type GitRunner,
+} from "./git.js";
+import { buildStep, buildWalkthrough } from "./test/fixtures.js";
 
 function createRunner(responses: Readonly<Record<string, string | Error>>): GitRunner {
   return (args) => {
@@ -55,6 +62,7 @@ describe("inspectGitBranch", () => {
     expect(info).toEqual({
       isGitRepo: true,
       branch: "feat/walkthrough",
+      headCommit: "3333333",
       defaultBaseRef: "main",
       baseCandidates: ["main", "origin/main", "@{u}", "HEAD~1", "HEAD"],
       dirtyFileCount: 2,
@@ -74,5 +82,120 @@ describe("inspectGitBranch", () => {
       baseCandidates: ["HEAD"],
       dirtyFileCount: 0,
     });
+  });
+});
+
+describe("inspectWalkthroughUpdates", () => {
+  const step = buildStep({
+    id: "s1",
+    path: "src/lib.rs",
+    startLine: 1,
+    endLine: 2,
+    text: "fn a() {}",
+    changeKind: "context",
+  });
+
+  it("detects new fast-forward commits on the same branch", async () => {
+    const walkthrough = buildWalkthrough("/workspace", [step], {
+      id: "wt-1",
+      kind: "branch",
+      branchScope: {
+        branch: "feat/walk",
+        baseRef: "main",
+        mergeBase: "0000000",
+        headCommit: "1111111",
+        includeWorkingTree: true,
+        commits: [],
+        changedFileCount: 1,
+        additions: 2,
+        deletions: 0,
+      },
+    });
+    const runner = createRunner({
+      "rev-parse --abbrev-ref HEAD": "feat/walk\n",
+      "rev-parse HEAD": "2222222\n",
+      "rev-parse --verify --quiet 1111111^{commit}": "1111111\n",
+      "merge-base --is-ancestor 1111111 2222222": "",
+      "log -n 20 --format=%h%x1f%s 1111111..2222222":
+        "2222222\u001ffeat: add retry\n1a1a1a1\u001ffix: guard nil\n",
+      "rev-list --count 1111111..2222222": "2\n",
+      "status --porcelain": " M src/lib.rs\n",
+    });
+
+    const availability = await inspectWalkthroughUpdates("/workspace", walkthrough, runner);
+    expect(availability).toEqual({
+      walkthroughId: "wt-1",
+      previousHeadCommit: "1111111",
+      currentHeadCommit: "2222222",
+      newCommitCount: 2,
+      commits: [
+        { sha: "2222222", subject: "feat: add retry" },
+        { sha: "1a1a1a1", subject: "fix: guard nil" },
+      ],
+      rebased: false,
+      dirtyFileCount: 1,
+    });
+  });
+
+  it("handles rebased/amended explanation walkthroughs via sourceCommit", async () => {
+    const walkthrough = buildWalkthrough("/workspace", [step], {
+      id: "exp-1",
+      kind: "explanation",
+      sourceCommit: "aaaaaaa",
+    });
+    const runner = createRunner({
+      "rev-parse --abbrev-ref HEAD": "main\n",
+      "rev-parse HEAD": "bbbbbbb\n",
+      "rev-parse --verify --quiet aaaaaaa^{commit}": "aaaaaaa\n",
+      "merge-base --is-ancestor aaaaaaa bbbbbbb": new Error("not ancestor"),
+      "merge-base aaaaaaa bbbbbbb": "0000000\n",
+      "log -n 20 --format=%h%x1f%s 0000000..bbbbbbb": "bbbbbbb\u001frefactor: rewrite\n",
+      "rev-list --count 0000000..bbbbbbb": "1\n",
+      "status --porcelain": "",
+    });
+
+    const availability = await inspectWalkthroughUpdates("/workspace", walkthrough, runner);
+    expect(availability).toMatchObject({
+      walkthroughId: "exp-1",
+      previousHeadCommit: "aaaaaaa",
+      currentHeadCommit: "bbbbbbb",
+      newCommitCount: 1,
+      rebased: true,
+      dirtyFileCount: 0,
+    });
+  });
+
+  it("returns undefined when unchanged, switched branch, unsupported kind, or missing sourceCommit", async () => {
+    const branchWalk = buildWalkthrough("/workspace", [step], {
+      kind: "branch",
+      branchScope: {
+        branch: "feat/a",
+        baseRef: "main",
+        mergeBase: "000",
+        headCommit: "111",
+        includeWorkingTree: true,
+        commits: [],
+        changedFileCount: 1,
+        additions: 1,
+        deletions: 0,
+      },
+    });
+    const sameHead = createRunner({
+      "rev-parse --abbrev-ref HEAD": "feat/a\n",
+      "rev-parse HEAD": "111\n",
+    });
+    expect(await inspectWalkthroughUpdates("/workspace", branchWalk, sameHead)).toBeUndefined();
+
+    const otherBranch = createRunner({
+      "rev-parse --abbrev-ref HEAD": "feat/b\n",
+      "rev-parse HEAD": "222\n",
+    });
+    expect(await inspectWalkthroughUpdates("/workspace", branchWalk, otherBranch)).toBeUndefined();
+
+    const changeWalk = buildWalkthrough("/workspace", [step], { kind: "change" });
+    expect(await inspectWalkthroughUpdates("/workspace", changeWalk, sameHead)).toBeUndefined();
+
+    const expWithoutCommit = buildWalkthrough("/workspace", [step], { kind: "explanation" });
+    expect(await inspectWalkthroughUpdates("/workspace", expWithoutCommit, sameHead)).toBeUndefined();
   });
 });

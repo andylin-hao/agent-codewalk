@@ -450,6 +450,49 @@
           ]
         }
       }
+    },
+    {
+      "name": "unknown-step-update-status",
+      "layer": "deserialization",
+      "expect": "unsupported value",
+      "set": {
+        "steps.0.updateStatus": "rewritten"
+      }
+    },
+    {
+      "name": "update-revision-below-two",
+      "layer": "schema",
+      "expect": "between 2 and 1000",
+      "set": {
+        "update": {
+          "baseWalkthroughId": "prev-session",
+          "previousHeadCommit": "1111111",
+          "headCommit": "2222222",
+          "revision": 1
+        }
+      }
+    },
+    {
+      "name": "empty-source-commit",
+      "layer": "schema",
+      "expect": "sourceCommit must be a non-empty string",
+      "set": {
+        "sourceCommit": ""
+      }
+    },
+    {
+      "name": "update-unknown-property",
+      "layer": "deserialization",
+      "expect": "unknown property",
+      "set": {
+        "update": {
+          "baseWalkthroughId": "prev-session",
+          "previousHeadCommit": "1111111",
+          "headCommit": "2222222",
+          "revision": 2,
+          "extra": true
+        }
+      }
     }
   ]
 }

@@ -2,7 +2,7 @@
   "name": "agent-codewalk",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "publisher": "agent-codewalk",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -199,6 +199,12 @@
         "icon": "$(compass)"
       },
       {
+        "command": "agentCodeWalk.updateWalkthrough",
+        "title": "%command.updateWalkthrough.title%",
+        "category": "%command.category%",
+        "icon": "$(sync)"
+      },
+      {
         "command": "agentCodeWalk.cancelGeneration",
         "title": "%command.cancelGeneration.title%",
         "category": "%command.category%",
@@ -284,6 +290,10 @@
         },
         {
           "command": "agentCodeWalk.delete",
+          "when": "agentCodeWalk.hasSession"
+        },
+        {
+          "command": "agentCodeWalk.updateWalkthrough",
           "when": "agentCodeWalk.hasSession"
         },
         {

@@ -2,6 +2,7 @@
 
 pub mod baseline;
 pub mod branch;
+pub mod delta;
 pub mod error;
 pub mod mcp;
 pub mod model;

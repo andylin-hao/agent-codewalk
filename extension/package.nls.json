@@ -32,6 +32,7 @@
   "command.explainBranch.title": "Explain Current Branch",
   "command.explainBranchWithBase.title": "Explain Branch Diff (Choose Base)...",
   "command.explainTopic.title": "Explain Codebase or Module...",
+  "command.updateWalkthrough.title": "Update Walkthrough With New Commits",
   "command.cancelGeneration.title": "Cancel Walkthrough Generation",
   "command.showOverview.title": "Show Overall Design Overview",
   "command.askStep.title": "Ask About Walkthrough Step",

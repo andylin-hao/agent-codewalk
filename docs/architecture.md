@@ -99,12 +99,39 @@ follow-up questions without leaving the walkthrough:
 ## Explanation walkthrough lifecycle
 
 An analysis request uses `publish_explanation` directly. There is no baseline, Git diff,
-coverage calculation, or replaced text because no task change is being described.
+coverage calculation, or replaced text because no task change is being described. When the
+workspace is a Git repository, the companion also records the current `HEAD` SHA in
+`sourceCommit` so later commits can be tracked for incremental updates.
 
 The companion still validates every step, path, range, hierarchy, and flow dependency.
 Each leaf must point at code that exists now. The resulting session uses `kind:
 "explanation"`, context highlights, empty change lists, and the same storage and playback
 pipeline as a change walkthrough.
+
+## Incremental commit updates
+
+Both `branch` walkthroughs (via `branchScope.headCommit`) and `explanation` walkthroughs
+(via `sourceCommit`) support incremental revision updates after new commits land without
+regenerating untouched sections:
+
+1. The extension compares the active walkthrough's recorded commit against current `HEAD`
+   (handling fast-forward commits as well as amended or rebased history) and surfaces a
+   one-click **Update with new commits** banner in the sidebar.
+2. The agent calls `inspect_walkthrough_delta`, which computes the delta since the recorded
+   commit and deterministically classifies each existing step as `unchanged`, `shifted`
+   (unique content-hash relocation), `modified`, or `deleted`.
+3. The agent reads only the delta files and calls `update_walkthrough` with a minimal patch
+   (`updateSteps`, `addSteps`, `removeStepIds`, optional `overview`, `stepOrder`, and
+   `updateSummary`).
+4. The companion preserves `unchanged` steps, deterministically relocates `shifted` line
+   ranges, rejects any unpatched step whose live code changed, recomputes fresh
+   `branchScope`/`sourceCommit`/`changedHunks`/`previousText`, stamps per-step
+   `updateStatus` (`added`, `updated`, `shifted`, `unchanged`) and `update` revision
+   metadata (`v2`, `v3`, …), and atomically writes a new session file while keeping the
+   previous revision intact on disk.
+5. When the editor switches to the new revision, local Q&A threads, pinned notes, and
+   review marks are automatically migrated by stable `step.id` (resetting `"read"` to
+   `"unread"` on `updated` steps while preserving `"question"` flags and full Q&A history).
 
 ## Step hierarchy and execution flow
 
@@ -168,8 +195,10 @@ The most important top-level fields are:
 | `kind` | `change`, `explanation`, or `branch` |
 | `overview` | Optional structured top-down design (`problem`, `design`, `takeaways`, `diagram`) |
 | `branchScope` | Optional Git branch metadata (`branch`, `baseRef`, `mergeBase`, `headCommit`, commits, stats) |
+| `sourceCommit` | Optional Git `HEAD` SHA recorded for `explanation` walkthroughs to enable incremental updates |
+| `update` | Optional incremental revision metadata (`baseWalkthroughId`, `previousHeadCommit`, `headCommit`, `revision`, `rebased`, `summary`, `commits`) |
 | `workspaceFingerprint` | SHA-256 identity of the canonical workspace root |
-| `steps` | Explanations, hierarchy, optional `role`, optional `path`/`anchor` (omitted on conceptual chapters), change kind, dependency edges, and optional replaced text |
+| `steps` | Explanations, hierarchy, optional `role`, optional `transition`, optional `visual`, optional `updateStatus`, optional `path`/`anchor` (omitted on conceptual chapters), change kind, dependency edges, and optional replaced text |
 | `fileOrder` / `flowOrder` | Validated complete navigation orders |
 | `changedHunks` | Supported text changes derived from the task baseline or branch merge base |
 | `uncoveredHunks` | Unexplained changes, allowed for a degraded baseline or a `branch` core-narrative session |

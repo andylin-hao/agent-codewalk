@@ -1,13 +1,13 @@
 ---
 name: agent-codewalk
-description: Publish a navigable Agent CodeWalk walkthrough the user steps through in their editor, with each block highlighted in place. Use when explicitly asked to explain the current branch diff (inspect_branch_diff + publish_branch_walkthrough), when asked to analyze, explain, review, trace, or walk through existing code (publish_explanation), or after modifying code when change walkthroughs are requested (publish_walkthrough). Do not use for planning, configuration, or questions that do not point at code.
+description: Publish a navigable Agent CodeWalk walkthrough the user steps through in their editor, with each block highlighted in place. Use when explicitly asked to explain the current branch diff (inspect_branch_diff + publish_branch_walkthrough), to incrementally update an existing walkthrough for new commits (inspect_walkthrough_delta + update_walkthrough), when asked to analyze, explain, review, trace, or walk through existing code (publish_explanation), or after modifying code when change walkthroughs are requested (publish_walkthrough). Do not use for planning, configuration, or questions that do not point at code.
 ---
 
 # Agent CodeWalk
 
 Turn work on this codebase into a clear, top-down walkthrough the user can step through in VS Code or Cursor, starting from overall design and mapping cleanly onto highlighted code blocks.
 
-Three publication paths. Choose by what the user asked for.
+Four publication paths. Choose by what the user asked for.
 
 By default, workspaces run in **on-demand (`manual`) mode**. Do not call `begin_task` or publish a walkthrough during everyday coding unless the user explicitly asks for one (or invokes a branch walkthrough from the editor).
 
@@ -57,6 +57,21 @@ Use `inspect_branch_diff` followed by `publish_branch_walkthrough` when the user
 - **Stay strictly on the core narrative.** Focus on the key design and logic blocks (typically 3 to 5 top-level spine steps or conceptual chapters and 6 to 15 core code steps). Skip boilerplate, repetitive imports, formatting, lockfiles, and mechanical glue—the companion records omitted hunks automatically for on-demand inspection.
 - Prefer anchoring a top-level parent to a real dispatcher/entry function when one exists, or use conceptual chapter parents (omit `path`, `startLine`, `endLine`, and set `role: "chapter"`) when a stage spans files without a single spine.
 - Assign each code step a `role` (`entry`, `core`, `data`, `wiring`, `guard`, `test`, or `context`) so the reader always knows how the snippet maps back to the overall design.
+
+## D. Incrementally updating an existing walkthrough after new commits
+
+Use `inspect_walkthrough_delta` followed by `update_walkthrough` when the user asks to update an existing branch or explanation walkthrough for newer commits (or clicks **Update with new commits** in the editor) instead of starting from scratch.
+
+- No `begin_task` and no baseline.
+- Call `inspect_walkthrough_delta` first with `walkthroughId` to get the new commits, delta files, and exact per-step impact (`unchanged`, `shifted`, `modified`, or `deleted`).
+- Read **only** the files listed in `deltaFiles` plus targeted caller searches for newly introduced symbols; skip untouched files whose steps are all `unchanged` or `shifted`.
+- Call `update_walkthrough` with `baseWalkthroughId` and only the incremental patch:
+  - Omit `unchanged` and `shifted` steps—the companion preserves them automatically and deterministically relocates shifted line numbers.
+  - Put every `modified` step in `updateSteps`, **keeping its original `id`** so existing Q&A threads and review marks stay attached, and refresh its line range, `explanation`, `transition`, and optional `visual`.
+  - Put `deleted` or obsolete step IDs in `removeStepIds`.
+  - Put new core logic blocks in `addSteps` (with `parentId` and `insertAfter`, or pass `stepOrder`).
+  - Pass `overview` only when the new commits changed the overall problem, design, takeaways, or diagram links (or removed a step referenced by the diagram); otherwise omit it to keep the existing overview.
+  - Always include a concise `updateSummary` (1 to 2 sentences) explaining what changed in this revision. If `strategy` is `"rewrite-recommended"`, reorganize chapters freely so the story stays coherent.
 
 ## Structuring the walkthrough
 

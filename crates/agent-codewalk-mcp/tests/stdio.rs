@@ -115,6 +115,8 @@ fn publishes_a_session_an_editor_can_load_when_started_in_a_subdirectory() {
         vec![
             "inspect_branch_diff",
             "publish_branch_walkthrough",
+            "inspect_walkthrough_delta",
+            "update_walkthrough",
             "begin_task",
             "publish_walkthrough",
             "publish_explanation",
@@ -398,7 +400,78 @@ fn inspects_and_publishes_branch_walkthrough_over_stdio() {
             .unwrap();
     assert_eq!(walkthrough.kind, WalkthroughKind::Branch);
     assert_eq!(walkthrough.steps[1].previous_text.as_deref(), Some("    1"));
+    verify_incremental_branch_update_over_stdio(
+        &mut companion,
+        workspace.path(),
+        published["walkthroughId"].as_str().unwrap(),
+        published["sessionPath"].as_str().unwrap(),
+    );
     companion.shutdown();
+}
+
+fn verify_incremental_branch_update_over_stdio(
+    companion: &mut Companion,
+    workspace: &Path,
+    base_id: &str,
+    base_session_path: &str,
+) {
+    fs::write(
+        workspace.join("src/lib.rs"),
+        "pub fn value() -> i32 {\n    100\n}\n\npub fn ready() -> bool {\n    true\n}\n",
+    )
+    .unwrap();
+    git(workspace, &["add", "."]);
+    git(workspace, &["commit", "-qm", "feat: add ready helper"]);
+
+    let delta = companion.call_tool(
+        "inspect_walkthrough_delta",
+        &json!({ "walkthroughId": base_id }),
+    );
+    assert_eq!(delta["strategy"].as_str(), Some("rewrite-recommended"));
+    assert_eq!(delta["newCommits"].as_array().map(Vec::len), Some(1));
+
+    let updated = companion.call_tool(
+        "update_walkthrough",
+        &json!({
+            "baseWalkthroughId": base_id,
+            "updateSummary": "Updated default value to 100 and documented ready().",
+            "updateSteps": [{
+                "id": "val",
+                "startLine": 1,
+                "endLine": 3,
+                "title": "Return 100",
+                "explanation": "Bumps the returned default value to 100."
+            }],
+            "addSteps": [{
+                "id": "ready-step",
+                "parentId": "ch",
+                "role": "core",
+                "path": "src/lib.rs",
+                "startLine": 5,
+                "endLine": 7,
+                "title": "Expose readiness check",
+                "explanation": "Reports whether the subsystem is ready.",
+                "insertAfter": "val"
+            }]
+        }),
+    );
+    assert_eq!(updated["revision"].as_u64(), Some(2));
+    assert_eq!(updated["stepCount"].as_u64(), Some(3));
+    assert_eq!(updated["addedStepCount"].as_u64(), Some(1));
+    assert_eq!(updated["updatedStepCount"].as_u64(), Some(1));
+
+    let v2: Walkthrough =
+        serde_json::from_slice(&fs::read(updated["sessionPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(v2.update.as_ref().map(|u| u.revision), Some(2));
+    assert_eq!(
+        v2.update.as_ref().map(|u| u.base_walkthrough_id.as_str()),
+        Some(base_id)
+    );
+    assert!(
+        Path::new(base_session_path).is_file(),
+        "original revision must remain preserved on disk"
+    );
 }
 
 fn canonical(path: &str) -> String {

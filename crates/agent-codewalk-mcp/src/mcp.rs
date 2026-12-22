@@ -6,8 +6,9 @@ use serde_json::{Value, json};
 use crate::{
     CodeWalkError, CodeWalkService, Result,
     model::{
-        BeginTaskRequest, InspectBranchDiffRequest, PublishBranchWalkthroughRequest,
-        PublishExplanationRequest, PublishWalkthroughRequest, TaskIdRequest,
+        BeginTaskRequest, InspectBranchDiffRequest, InspectWalkthroughDeltaRequest,
+        PublishBranchWalkthroughRequest, PublishExplanationRequest, PublishWalkthroughRequest,
+        TaskIdRequest, UpdateWalkthroughRequest,
     },
     settings::{self, Trigger},
 };
@@ -20,10 +21,10 @@ const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 /// telling the agent which tools exist when the user explicitly requests a walkthrough.
 const MANUAL_INSTRUCTIONS: &str = "\
 Agent CodeWalk is set to on-demand mode. Do not call begin_task or publish tools during \
-normal coding unless the user explicitly asks for a walkthrough. When asked to explain the \
-current branch diff, call inspect_branch_diff first and then publish_branch_walkthrough with \
-an overview (problem, design, takeaways, diagram) and top-level conceptual chapters detailing \
-only the core logic blocks. When asked to explain unchanged code, call publish_explanation.";
+normal coding unless the user explicitly asks for a walkthrough. For a branch diff, call \
+inspect_branch_diff then publish_branch_walkthrough with overview and core chapters. For \
+existing code, call publish_explanation. To update an existing walkthrough after new commits, \
+call inspect_walkthrough_delta then update_walkthrough.";
 
 /// Full workflow sent during `initialize` only when the user explicitly opts into `auto`.
 const AUTO_INSTRUCTIONS: &str = "\
@@ -48,6 +49,10 @@ recorded automatically.
 
 If the task EXPLAINS unchanged code -- analyze, explain, review, trace, walk me through, \
 how does X work, where does Y happen -- call publish_explanation with no begin_task.
+
+If the user asks to UPDATE an existing walkthrough after new commits, call \
+inspect_walkthrough_delta first and then update_walkthrough with only changed, added, or \
+removed steps.
 
 Structure it clearly: follow the real execution chain from entry/caller down to callees (never introduce a helper before showing where it is called), use 3 to 5 top-level steps or chapters carrying the overall flow, with children naming them in parentId, role tags (chapter/entry/core/data/wiring/guard/test/context), a concise transition bridge on each step, and sibling-only flowAfter edges. Write in the user's language, keep ranges to 5 to 25 lines, and state what changed, why, and how it fits the overall design.";
 
@@ -145,6 +150,14 @@ fn call_tool(service: &CodeWalkService, params: Value) -> Result<Value> {
             let request: PublishBranchWalkthroughRequest = serde_json::from_value(call.arguments)?;
             serde_json::to_value(service.publish_branch_walkthrough(request)?)?
         }
+        "inspect_walkthrough_delta" => {
+            let request: InspectWalkthroughDeltaRequest = serde_json::from_value(call.arguments)?;
+            serde_json::to_value(service.inspect_walkthrough_delta(&request)?)?
+        }
+        "update_walkthrough" => {
+            let request: UpdateWalkthroughRequest = serde_json::from_value(call.arguments)?;
+            serde_json::to_value(service.update_walkthrough(request)?)?
+        }
         "begin_task" => {
             let request: BeginTaskRequest = serde_json::from_value(call.arguments)?;
             serde_json::to_value(service.begin_task(request)?)?
@@ -184,6 +197,8 @@ fn tool_definitions() -> Vec<Value> {
     vec![
         branch_inspect_tool(),
         branch_publish_tool(),
+        delta_inspect_tool(),
+        walkthrough_update_tool(),
         json!({
             "name": "begin_task",
             "title": "Begin code walkthrough task",
@@ -287,6 +302,124 @@ fn branch_publish_tool() -> Value {
                 "agent": { "enum": ["codex", "claude-code", "opencode", "antigravity", "other"] },
                 "sessionId": { "type": "string", "minLength": 1 },
                 "steps": steps_schema()
+            }
+        }
+    })
+}
+
+fn delta_inspect_tool() -> Value {
+    json!({
+        "name": "inspect_walkthrough_delta",
+        "title": "Inspect walkthrough commit delta",
+        "description": "Read-only impact analysis of new Git commits (and optional working-tree edits) on an existing branch or explanation walkthrough. Classifies each existing step as unchanged, shifted (auto-relocatable), modified, or deleted, and lists only the new commits and delta files. Call this before update_walkthrough.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["walkthroughId"],
+            "properties": {
+                "walkthroughId": { "type": "string", "minLength": 1, "description": "Existing walkthrough session id to inspect." },
+                "includeWorkingTree": { "type": "boolean", "description": "Include uncommitted workspace changes in the delta (defaults to the base walkthrough setting)." }
+            }
+        }
+    })
+}
+
+fn walkthrough_update_tool() -> Value {
+    json!({
+        "name": "update_walkthrough",
+        "title": "Incrementally update walkthrough",
+        "description": "Publish a new validated revision of an existing branch or explanation walkthrough using only incremental patches. Untouched steps are carried over automatically and line-shifted anchors are relocated deterministically; submit only modified steps in updateSteps (keeping their ids), new steps in addSteps, obsolete ids in removeStepIds, and an optional updated overview or stepOrder.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["baseWalkthroughId"],
+            "properties": {
+                "baseWalkthroughId": { "type": "string", "minLength": 1, "description": "Existing walkthrough session id to build the new revision from." },
+                "includeWorkingTree": { "type": "boolean", "description": "Include uncommitted workspace changes (defaults to the base walkthrough setting)." },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "summary": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                "overview": overview_schema(),
+                "updateSummary": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "Concise 1-2 sentence summary of what changed in this revision." },
+                "updateSteps": step_patches_schema(),
+                "addSteps": add_steps_schema(),
+                "removeStepIds": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "maxLength": 100 },
+                    "uniqueItems": true
+                },
+                "stepOrder": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "maxLength": 100 },
+                    "uniqueItems": true,
+                    "description": "Optional complete top-to-bottom narrative order of surviving and added step ids."
+                },
+                "agent": { "enum": ["codex", "claude-code", "opencode", "antigravity", "other"] },
+                "sessionId": { "type": "string", "minLength": 1 }
+            }
+        }
+    })
+}
+
+fn step_patches_schema() -> Value {
+    json!({
+        "type": "array",
+        "maxItems": 500,
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id"],
+            "properties": {
+                "id": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "path": { "type": "string", "minLength": 1 },
+                "startLine": { "type": "integer", "minimum": 1 },
+                "endLine": { "type": "integer", "minimum": 1 },
+                "clearAnchor": { "type": "boolean" },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "transition": { "type": "string", "minLength": 1, "maxLength": 500 },
+                "clearTransition": { "type": "boolean" },
+                "visual": step_visual_schema(),
+                "clearVisual": { "type": "boolean" },
+                "explanation": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                "role": { "enum": ["chapter", "entry", "core", "data", "wiring", "guard", "test", "context"] },
+                "flowAfter": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "uniqueItems": true
+                },
+                "symbol": { "type": "string", "minLength": 1 },
+                "parentId": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "clearParent": { "type": "boolean" }
+            }
+        }
+    })
+}
+
+fn add_steps_schema() -> Value {
+    json!({
+        "type": "array",
+        "maxItems": 500,
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "explanation"],
+            "properties": {
+                "id": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "path": { "type": "string", "minLength": 1 },
+                "parentId": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "role": { "enum": ["chapter", "entry", "core", "data", "wiring", "guard", "test", "context"] },
+                "startLine": { "type": "integer", "minimum": 1 },
+                "endLine": { "type": "integer", "minimum": 1 },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "transition": { "type": "string", "minLength": 1, "maxLength": 500 },
+                "visual": step_visual_schema(),
+                "explanation": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                "flowAfter": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "uniqueItems": true
+                },
+                "symbol": { "type": "string", "minLength": 1 },
+                "insertAfter": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Optional existing step id after which to insert this new step." }
             }
         }
     })
@@ -590,6 +723,8 @@ mod tests {
             vec![
                 "inspect_branch_diff",
                 "publish_branch_walkthrough",
+                "inspect_walkthrough_delta",
+                "update_walkthrough",
                 "begin_task",
                 "publish_walkthrough",
                 "publish_explanation",
@@ -699,6 +834,7 @@ mod tests {
             "publish_walkthrough",
             "publish_explanation",
             "publish_branch_walkthrough",
+            "update_walkthrough",
         ] {
             let tool = tools
                 .iter()

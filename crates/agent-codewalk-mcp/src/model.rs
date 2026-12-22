@@ -14,6 +14,43 @@ pub enum AgentKind {
     Other,
 }
 
+/// How a step changed relative to the previous revision during an incremental update.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StepUpdateStatus {
+    Added,
+    Updated,
+    Shifted,
+    Unchanged,
+}
+
+/// Classification of an existing step during `inspect_walkthrough_delta`.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DeltaStepStatus {
+    Unchanged,
+    Shifted,
+    Modified,
+    Deleted,
+}
+
+/// Metadata recording how a walkthrough revision evolved from an earlier session.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct WalkthroughUpdate {
+    pub base_walkthrough_id: String,
+    pub previous_head_commit: String,
+    pub head_commit: String,
+    pub revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebased: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<BranchCommit>,
+}
+
 /// The narrative role a step plays inside the overall design.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -394,6 +431,211 @@ pub struct PublishWalkthroughResult {
     pub warnings: Vec<String>,
 }
 
+/// Arguments accepted by the `inspect_walkthrough_delta` MCP tool.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct InspectWalkthroughDeltaRequest {
+    pub walkthrough_id: String,
+    #[serde(default)]
+    pub include_working_tree: Option<bool>,
+}
+
+/// Impact of commits since the previous walkthrough on one existing step.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepDeltaImpact {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub depth: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<StepRole>,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flow_after: Vec<String>,
+    pub status: DeltaStepStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relocated_start_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relocated_end_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlapping_hunks: Vec<ChangeHunk>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_transition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_explanation: Option<String>,
+}
+
+/// Counts of existing steps by delta impact category.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeltaSummaryCounts {
+    pub total_steps: usize,
+    pub unchanged: usize,
+    pub shifted: usize,
+    pub modified: usize,
+    pub deleted: usize,
+}
+
+/// Recommended update strategy computed by `inspect_walkthrough_delta`.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeltaStrategy {
+    UpToDate,
+    Incremental,
+    RewriteRecommended,
+}
+
+/// Structured read-only delta returned by `inspect_walkthrough_delta`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WalkthroughDeltaInspection {
+    pub walkthrough_id: String,
+    pub kind: WalkthroughKind,
+    pub title: String,
+    pub summary: String,
+    pub topic_or_goal: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+    pub branch: String,
+    pub previous_head_commit: String,
+    pub head_commit: String,
+    pub rebased: bool,
+    pub include_working_tree: bool,
+    pub strategy: DeltaStrategy,
+    pub new_commits: Vec<BranchCommit>,
+    pub delta_files: Vec<BranchFileSummary>,
+    pub excluded_changes: Vec<ExcludedChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_overview: Option<WalkthroughOverview>,
+    pub step_impacts: Vec<StepDeltaImpact>,
+    pub summary_counts: DeltaSummaryCounts,
+}
+
+/// Patch modifying one existing step during `update_walkthrough`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct StepPatchInput {
+    pub id: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub start_line: Option<u32>,
+    #[serde(default)]
+    pub end_line: Option<u32>,
+    #[serde(default)]
+    pub clear_anchor: Option<bool>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub transition: Option<String>,
+    #[serde(default)]
+    pub clear_transition: Option<bool>,
+    #[serde(default)]
+    pub visual: Option<StepVisual>,
+    #[serde(default)]
+    pub clear_visual: Option<bool>,
+    #[serde(default)]
+    pub explanation: Option<String>,
+    #[serde(default)]
+    pub role: Option<StepRole>,
+    #[serde(default)]
+    pub flow_after: Option<Vec<String>>,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub clear_parent: Option<bool>,
+}
+
+/// New step added during `update_walkthrough`, with optional placement hint.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct AddStepInput {
+    pub id: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub start_line: Option<u32>,
+    #[serde(default)]
+    pub end_line: Option<u32>,
+    pub title: String,
+    #[serde(default)]
+    pub transition: Option<String>,
+    #[serde(default)]
+    pub visual: Option<StepVisual>,
+    pub explanation: String,
+    #[serde(default)]
+    pub role: Option<StepRole>,
+    #[serde(default)]
+    pub flow_after: Vec<String>,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub insert_after: Option<String>,
+}
+
+/// Arguments accepted by the `update_walkthrough` MCP tool.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct UpdateWalkthroughRequest {
+    pub base_walkthrough_id: String,
+    #[serde(default)]
+    pub include_working_tree: Option<bool>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub overview: Option<WalkthroughOverview>,
+    #[serde(default)]
+    pub update_summary: Option<String>,
+    #[serde(default)]
+    pub update_steps: Vec<StepPatchInput>,
+    #[serde(default)]
+    pub add_steps: Vec<AddStepInput>,
+    #[serde(default)]
+    pub remove_step_ids: Vec<String>,
+    #[serde(default)]
+    pub step_order: Option<Vec<String>>,
+    #[serde(default)]
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Result returned by `update_walkthrough`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateWalkthroughResult {
+    pub walkthrough_id: String,
+    pub base_walkthrough_id: String,
+    pub revision: u32,
+    pub session_path: String,
+    pub step_count: usize,
+    pub added_step_count: usize,
+    pub updated_step_count: usize,
+    pub shifted_step_count: usize,
+    pub unchanged_step_count: usize,
+    pub removed_step_count: usize,
+    pub changed_hunk_count: usize,
+    pub excluded_changes: Vec<ExcludedChange>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
@@ -449,6 +691,10 @@ pub struct Walkthrough {
     pub overview: Option<WalkthroughOverview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_scope: Option<BranchScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<WalkthroughUpdate>,
     pub agent: WalkthroughAgent,
     pub task: WalkthroughTask,
     pub created_at: String,
@@ -512,6 +758,9 @@ pub struct WalkthroughStep {
     /// The baseline text this step replaced, present when a diff can be shown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_text: Option<String>,
+    /// How this step changed relative to the base revision in an incremental update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_status: Option<StepUpdateStatus>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -45,6 +45,17 @@
     "additions": 42,
     "deletions": 8
   },
+  "update": {
+    "baseWalkthroughId": "fixture-branch-session-v1",
+    "previousHeadCommit": "1111111111111111111111111111111111111111",
+    "headCommit": "2222222222222222222222222222222222222222",
+    "revision": 2,
+    "rebased": false,
+    "summary": "Updated expiry skew check to cover the latest middleware guard commit.",
+    "commits": [
+      { "sha": "2222222", "subject": "feat(auth): reject expired tokens in middleware" }
+    ]
+  },
   "agent": { "kind": "claude-code" },
   "task": {
     "id": "branch-fixture-task",
@@ -62,7 +73,8 @@
       "explanation": "This chapter explains why validation moved out of individual handlers into the middleware boundary.",
       "changeKind": "context",
       "flowAfter": [],
-      "targetAvailable": false
+      "targetAvailable": false,
+      "updateStatus": "unchanged"
     },
     {
       "id": "check-expiry",
@@ -100,7 +112,8 @@
         "symbol": "ensure_active"
       },
       "flowAfter": [],
-      "targetAvailable": true
+      "targetAvailable": true,
+      "updateStatus": "updated"
     }
   ],
   "fileOrder": ["chapter-validation", "check-expiry"],

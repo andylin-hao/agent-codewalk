@@ -17,10 +17,12 @@ import type {
   SequenceMessage,
   SequenceMessageKind,
   StepRole,
+  StepUpdateStatus,
   StepVisual,
   Walkthrough,
   WalkthroughOverview,
   WalkthroughStep,
+  WalkthroughUpdate,
 } from "./types.js";
 
 export class WalkthroughValidationError extends Error {}
@@ -36,6 +38,8 @@ const STEP_ROLES = [
   "context",
 ] as const;
 
+const STEP_UPDATE_STATUSES = ["added", "updated", "shifted", "unchanged"] as const;
+
 export function parseWalkthrough(value: unknown): Walkthrough {
   const object = record(value, "walkthrough");
   exactKeys(
@@ -50,6 +54,8 @@ export function parseWalkthrough(value: unknown): Walkthrough {
       "summary",
       "overview",
       "branchScope",
+      "sourceCommit",
+      "update",
       "agent",
       "task",
       "createdAt",
@@ -83,6 +89,12 @@ export function parseWalkthrough(value: unknown): Walkthrough {
     object.overview === undefined ? undefined : parseOverview(object.overview, stepIdentifiers);
   const branchScope =
     object.branchScope === undefined ? undefined : parseBranchScope(object.branchScope);
+  const sourceCommit =
+    object.sourceCommit === undefined
+      ? undefined
+      : boundedString(object.sourceCommit, "sourceCommit", 64);
+  const update =
+    object.update === undefined ? undefined : parseWalkthroughUpdate(object.update);
   const agent = record(object.agent, "agent");
   const task = record(object.task, "task");
   exactKeys(agent, ["kind", "sessionId"], "agent");
@@ -99,6 +111,8 @@ export function parseWalkthrough(value: unknown): Walkthrough {
     summary: boundedString(object.summary, "summary", 10_000),
     ...(overview === undefined ? {} : { overview }),
     ...(branchScope === undefined ? {} : { branchScope }),
+    ...(sourceCommit === undefined ? {} : { sourceCommit }),
+    ...(update === undefined ? {} : { update }),
     agent: {
       kind: enumeration(
         agent.kind,
@@ -268,6 +282,49 @@ function parseBranchScope(value: unknown): BranchScope {
   };
 }
 
+function parseWalkthroughUpdate(value: unknown): WalkthroughUpdate {
+  const object = record(value, "update");
+  exactKeys(
+    object,
+    [
+      "baseWalkthroughId",
+      "previousHeadCommit",
+      "headCommit",
+      "revision",
+      "rebased",
+      "summary",
+      "commits",
+    ],
+    "update",
+  );
+  const rawCommits = object.commits === undefined ? undefined : array(object.commits, "update.commits");
+  if (rawCommits !== undefined && rawCommits.length > 100) {
+    fail("update.commits must contain at most 100 items");
+  }
+  const commits: BranchCommit[] | undefined = rawCommits?.map((entry, index) => {
+    const commitField = `update.commits[${String(index)}]`;
+    const item = record(entry, commitField);
+    exactKeys(item, ["sha", "subject"], commitField);
+    return {
+      sha: boundedString(item.sha, `${commitField}.sha`, 64),
+      subject: boundedString(item.subject, `${commitField}.subject`, 300),
+    };
+  });
+  return {
+    baseWalkthroughId: boundedString(object.baseWalkthroughId, "update.baseWalkthroughId", 100),
+    previousHeadCommit: boundedString(object.previousHeadCommit, "update.previousHeadCommit", 64),
+    headCommit: boundedString(object.headCommit, "update.headCommit", 64),
+    revision: integerRange(object.revision, "update.revision", 2, 1_000),
+    ...(object.rebased === undefined
+      ? {}
+      : { rebased: boolean(object.rebased, "update.rebased") }),
+    ...(object.summary === undefined
+      ? {}
+      : { summary: boundedString(object.summary, "update.summary", 1_000) }),
+    ...(commits === undefined ? {} : { commits }),
+  };
+}
+
 /**
  * Enforces what it means for a walkthrough to explain rather than record a change.
  */
@@ -313,6 +370,7 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
       "flowAfter",
       "targetAvailable",
       "previousText",
+      "updateStatus",
     ],
     field,
   );
@@ -342,6 +400,14 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
     object.previousText === undefined
       ? undefined
       : boundedString(object.previousText, `${field}.previousText`, 4_100);
+  const updateStatus =
+    object.updateStatus === undefined
+      ? undefined
+      : (enumeration(
+          object.updateStatus,
+          STEP_UPDATE_STATUSES,
+          `${field}.updateStatus`,
+        ) satisfies StepUpdateStatus);
   if (!hasPath) {
     if (targetAvailable) {
       fail(`${field} is a conceptual step and cannot set targetAvailable to true`);
@@ -372,6 +438,7 @@ function parseStep(value: unknown, field: string): WalkthroughStep {
     flowAfter: uniqueStringArray(object.flowAfter, `${field}.flowAfter`),
     targetAvailable,
     ...(previousText === undefined ? {} : { previousText }),
+    ...(updateStatus === undefined ? {} : { updateStatus }),
   };
 }
 
@@ -708,6 +775,13 @@ function boolean(value: unknown, field: string): boolean {
 function boundedInteger(value: unknown, field: string, maximum: number): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > maximum) {
     fail(`${field} must be an integer between 0 and ${String(maximum)}`);
+  }
+  return value;
+}
+
+function integerRange(value: unknown, field: string, minimum: number, maximum: number): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < minimum || value > maximum) {
+    fail(`${field} must be an integer between ${String(minimum)} and ${String(maximum)}`);
   }
   return value;
 }

@@ -4,6 +4,37 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.9.9
+
+### Incremental commit-based walkthrough updates
+
+- Add incremental walkthrough revision updates for both **branch diff** (`branch`) and
+  **codebase/module** (`explanation`) walkthroughs so new commits adjust the existing
+  walkthrough instead of regenerating unaffected sections from scratch.
+- Add backward-compatible optional v1 protocol fields across `walkthrough-v1.schema.json`,
+  shared fixtures, Rust MCP companion, and TypeScript validation: `sourceCommit` (recorded
+  automatically for `explanation` sessions inside Git repos), `update` (`baseWalkthroughId`,
+  `previousHeadCommit`, `headCommit`, `revision`, `rebased`, `summary`, `commits`), and
+  per-step `updateStatus` (`added`, `updated`, `shifted`, `unchanged`).
+- Add two new MCP tools in `agent-codewalk-mcp`:
+  - `inspect_walkthrough_delta`: computes the Git delta since the recorded commit (handling
+    both fast-forward commits and amended/rebased history) and deterministically classifies
+    every existing step as `unchanged`, `shifted` (with unique content-hash relocation),
+    `modified`, or `deleted`.
+  - `update_walkthrough`: accepts minimal patches (`updateSteps`, `addSteps`,
+    `removeStepIds`, optional `overview`, `stepOrder`, `updateSummary`), preserves
+    untouched steps, auto-relocates shifted line numbers with zero token cost, rejects any
+    unpatched step whose live code changed, and atomically publishes a new revision
+    (`v2`, `v3`, …) while preserving earlier sessions on disk.
+- Detect new commits automatically in the sidebar (including on window focus) and add a
+  one-click **Update with new commits** banner plus the **Agent CodeWalk: Update
+  Walkthrough With New Commits** command (`agentCodeWalk.updateWalkthrough`).
+- Surface an **Incremental update** summary card at the top of Overview, show `New` /
+  `Updated` badges on changed steps and revision numbers (`v2`, `v3`) in the session
+  picker, and automatically migrate Q&A threads, pinned notes, and review marks across
+  revisions by stable `step.id` (resetting `"read"` to `"unread"` on modified steps while
+  preserving `"question"` flags and full conversation history).
+
 ## 0.9.8
 
 ### Selective structured in-step visuals

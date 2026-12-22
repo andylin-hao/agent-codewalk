@@ -93,4 +93,11 @@ describe("the portable skill", () => {
     expect(skill).toContain("Selective in-step visuals (`step.visual`)");
     expect(skill).toContain("when plain prose is better");
   });
+
+  it("documents incremental commit-based walkthrough updates", () => {
+    expect(frontMatter).toContain("inspect_walkthrough_delta");
+    expect(frontMatter).toContain("update_walkthrough");
+    expect(skill).toContain("Incrementally updating an existing walkthrough after new commits");
+    expect(skill).toContain("keeping its original `id`");
+  });
 });

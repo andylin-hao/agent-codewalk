@@ -230,6 +230,7 @@ function createPlayerStub(): {
     returnToCurrentStep: () => record("returnToStep"),
     explainCurrentBranch: () => record("explainBranch"),
     explainTopic: (topic: string) => record(`explainTopic:${topic}`),
+    updateActiveWalkthrough: () => record("updateWalkthrough"),
     cancelGeneration: () => {
       calls.push("cancelGeneration");
     },
@@ -309,6 +310,7 @@ describe("WalkthroughViewProvider", () => {
     [{ type: "returnToStep" }, ["returnToStep"]],
     [{ type: "explainBranch" }, ["explainBranch"]],
     [{ type: "explainTopic", topic: "scheduler flow" }, ["explainTopic:scheduler flow"]],
+    [{ type: "updateWalkthrough" }, ["updateWalkthrough"]],
     [{ type: "cancelGeneration" }, ["cancelGeneration"]],
     [{ type: "cancelAsk" }, ["cancelAsk"]],
     [{ type: "select", sessionId: "s1" }, ["select:s1"]],
@@ -413,7 +415,17 @@ describe("html", () => {
       "empty",
       "content",
       "title",
+      "update-banner",
+      "update-banner-text",
+      "update-walkthrough",
       "overview-panel",
+      "update-summary-card",
+      "update-summary-heading",
+      "update-rebased-tag",
+      "update-commit-range",
+      "update-summary-text",
+      "update-stats-chips",
+      "update-commits-box",
       "overview-stats",
       "design-card",
       "overview-design-points",
@@ -440,6 +452,7 @@ describe("html", () => {
       "mode-file",
       "mode-graph",
       "kind",
+      "step-update-badge",
       "step-title",
       "path",
       "step-visual",
@@ -470,6 +483,7 @@ describe("html", () => {
     expect(page).toContain("分支决策");
     expect(page).toContain("结构布局");
     expect(page).toContain("交互时序");
+    expect(page).toContain("基于新提交更新");
     expect(page).toContain('"stepCounter":"第 {0} 步，共 {1} 步"');
   });
 

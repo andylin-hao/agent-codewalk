@@ -156,6 +156,12 @@ at any time. The extension invokes the selected CLI in read-only mode to inspect
 - Lets you ask read-only follow-up questions directly on the overview, any step, via
   CodeLens (**Ask**), or on selected editor text (**Ask in Agent CodeWalk**), with
   clickable `path:line` citations and local note persistence.
+- **Incremental updates after new commits**: when new commits land (including amended or
+  rebased history) on a branch or codebase walkthrough, the sidebar shows an **Update with
+  new commits** banner (or run **Agent CodeWalk: Update Walkthrough With New Commits**).
+  The companion automatically preserves untouched steps, relocates shifted line numbers,
+  highlights newly added/updated steps (`v2`, `v3`, …) while preserving earlier revisions,
+  and carries your existing Q&A threads and pinned notes forward by step ID.
 
 ### Walk through a change
 

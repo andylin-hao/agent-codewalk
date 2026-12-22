@@ -39,6 +39,13 @@
     "summary": { "type": "string", "minLength": 1, "maxLength": 10000 },
     "overview": { "$ref": "#/$defs/overview" },
     "branchScope": { "$ref": "#/$defs/branchScope" },
+    "sourceCommit": {
+      "description": "Git HEAD commit SHA recorded when an explanation or change walkthrough was published inside a Git repository.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "update": { "$ref": "#/$defs/walkthroughUpdate" },
     "agent": {
       "type": "object",
       "additionalProperties": false,
@@ -201,6 +208,38 @@
         "deletions": { "type": "integer", "minimum": 0 }
       }
     },
+    "walkthroughUpdate": {
+      "description": "Metadata describing how this walkthrough revision was incrementally updated from an earlier session.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baseWalkthroughId",
+        "previousHeadCommit",
+        "headCommit",
+        "revision"
+      ],
+      "properties": {
+        "baseWalkthroughId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "previousHeadCommit": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "headCommit": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "revision": { "type": "integer", "minimum": 2, "maximum": 1000 },
+        "rebased": { "type": "boolean" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "commits": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sha", "subject"],
+            "properties": {
+              "sha": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "subject": { "type": "string", "minLength": 1, "maxLength": 300 }
+            }
+          }
+        }
+      }
+    },
     "anchor": {
       "type": "object",
       "additionalProperties": false,
@@ -272,6 +311,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4100
+        },
+        "updateStatus": {
+          "description": "How this step changed relative to the previous revision during an incremental commit update.",
+          "enum": ["added", "updated", "shifted", "unchanged"]
         }
       }
     },

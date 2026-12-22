@@ -35,6 +35,11 @@ export function activate(context: vscode.ExtensionContext): void {
   void installer.autoUpgradeIfInstalled();
 
   context.subscriptions.push(
+    vscode.window.onDidChangeWindowState((windowState) => {
+      if (windowState.focused) {
+        void player.refreshBranchInfo();
+      }
+    }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("agentCodeWalk.trigger")) {
         void writeCompanionTrigger(output, configuredTrigger());
@@ -88,6 +93,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     command("agentCodeWalk.explainTopic", async () => {
       await explainTopicPrompt(player, output);
+    }),
+    command("agentCodeWalk.updateWalkthrough", async () => {
+      await reveal(output, VIEW_FOCUS_COMMANDS);
+      await player.updateActiveWalkthrough();
     }),
     command("agentCodeWalk.cancelGeneration", () => {
       player.cancelGeneration();

@@ -10,15 +10,17 @@ import {
   runBranchWalkthrough,
   runFollowUpQuestion,
   runTopicExplanation,
+  runUpdateWalkthrough,
   type AgentProgressUpdate,
   type AgentRunResult,
   type BranchPromptOptions,
   type QuestionPromptOptions,
   type TopicPromptOptions,
+  type UpdatePromptOptions,
 } from "./agent-runner.js";
 import { resolveAnchor } from "./anchors.js";
 import type { StepDiffProvider } from "./diff.js";
-import { EMPTY_BRANCH_INFO, inspectGitBranch } from "./git.js";
+import { EMPTY_BRANCH_INFO, inspectGitBranch, inspectWalkthroughUpdates } from "./git.js";
 import { EMPTY_GRAPH, buildGraph } from "./graph.js";
 import { messagesFor, parseLanguagePreference, resolveLanguage } from "./i18n.js";
 import { VERSION } from "./installer.js";
@@ -30,7 +32,9 @@ import {
   buildReviewMarkdown,
   computeInlineDiff,
   deleteThreads,
+  hasSavedThreads,
   loadThreads,
+  migrateThreads,
   saveThreads,
   toggleMessagePin,
   withReviewState,
@@ -59,8 +63,10 @@ import type {
   StepSummary,
   UncoveredFileGroup,
   ViewState,
+  Walkthrough,
   WalkthroughStep,
   WalkthroughThreads,
+  WalkthroughUpdateAvailability,
 } from "./types.js";
 
 /** Slowest acceptable fallback poll when the filesystem watch cannot be trusted. */
@@ -90,6 +96,10 @@ export interface AskSelectionContext {
 
 export interface PlayerDependencies {
   readonly inspectBranch?: (workspaceRoot: string) => Promise<BranchInfo>;
+  readonly inspectUpdates?: (
+    workspaceRoot: string,
+    walkthrough: Walkthrough,
+  ) => Promise<WalkthroughUpdateAvailability | undefined>;
   readonly listAgents?: () => Promise<readonly LocalCliAgent[]>;
   readonly runBranch?: (
     workspaceRoot: string,
@@ -107,6 +117,19 @@ export interface PlayerDependencies {
   readonly runTopic?: (
     workspaceRoot: string,
     options: Omit<TopicPromptOptions, "agent"> & {
+      readonly preferredAgent: PreferredAgent;
+      readonly effort?: ReasoningEffort;
+      readonly timeoutMs?: number;
+    },
+    callbacks: {
+      readonly signal: AbortSignal;
+      readonly onAgentSelected: (agent: LocalCliAgent) => void;
+      readonly onProgress: (update: AgentProgressUpdate) => void;
+    },
+  ) => Promise<AgentRunResult>;
+  readonly runUpdate?: (
+    workspaceRoot: string,
+    options: Omit<UpdatePromptOptions, "agent"> & {
       readonly preferredAgent: PreferredAgent;
       readonly effort?: ReasoningEffort;
       readonly timeoutMs?: number;
@@ -152,6 +175,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
   private known = new Set<string>();
   private started = false;
   private branchInfo: BranchInfo = EMPTY_BRANCH_INFO;
+  private updateAvailable: WalkthroughUpdateAvailability | undefined;
   private availableAgents: readonly LocalCliAgent[] = [];
   private generation: GenerationStatus = { running: false };
   private generationController: AbortController | undefined;
@@ -199,13 +223,26 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const root = await this.resolvePrimaryWorkspaceRoot();
     if (root === undefined) {
       this.branchInfo = EMPTY_BRANCH_INFO;
+      this.updateAvailable = undefined;
       this.emit();
       return this.branchInfo;
     }
     const inspect = this.deps.inspectBranch ?? inspectGitBranch;
     this.branchInfo = await inspect(root);
+    this.updateAvailable = await this.computeUpdateAvailability();
     this.emit();
     return this.branchInfo;
+  }
+
+  /** Re-checks whether new Git commits have landed since the active walkthrough was published. */
+  public async refreshUpdateAvailability(): Promise<WalkthroughUpdateAvailability | undefined> {
+    const next = await this.computeUpdateAvailability();
+    const changed = JSON.stringify(this.updateAvailable) !== JSON.stringify(next);
+    this.updateAvailable = next;
+    if (changed) {
+      this.emit();
+    }
+    return this.updateAvailable;
   }
 
   /** Refreshes the locally installed agent CLIs shown in the sidebar selector. */
@@ -260,12 +297,14 @@ export class WalkthroughPlayer implements vscode.Disposable {
       if (this.active !== undefined) {
         this.resetExpansion();
         this.panel = shouldStartOnOverview(this.active.walkthrough) ? "overview" : "step";
-        this.threads = await loadThreads(this.active.workspaceRoot, this.active.walkthrough.id);
+        this.threads = await this.loadOrMigrateThreads(this.active);
       } else {
         this.threads = EMPTY_THREADS;
       }
+      this.updateAvailable = await this.computeUpdateAvailability();
     } else if (this.active.walkthrough.id !== previousActiveId) {
-      this.threads = await loadThreads(this.active.workspaceRoot, this.active.walkthrough.id);
+      this.threads = await this.loadOrMigrateThreads(this.active);
+      this.updateAvailable = await this.computeUpdateAvailability();
     }
     this.error =
       result.errors.length > 0
@@ -288,10 +327,12 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.resetExpansion();
     if (this.active === undefined) {
       this.threads = EMPTY_THREADS;
+      this.updateAvailable = undefined;
       this.emit();
       return;
     }
-    this.threads = await loadThreads(this.active.workspaceRoot, this.active.walkthrough.id);
+    this.threads = await this.loadOrMigrateThreads(this.active);
+    this.updateAvailable = await this.computeUpdateAvailability();
     if (shouldStartOnOverview(this.active.walkthrough)) {
       await this.showOverview();
       return;
@@ -320,7 +361,8 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.pendingAskTargetId = undefined;
     this.pendingAskPrefill = undefined;
     this.resetExpansion();
-    this.threads = await loadThreads(selected.workspaceRoot, selected.walkthrough.id);
+    this.threads = await this.loadOrMigrateThreads(selected);
+    this.updateAvailable = await this.computeUpdateAvailability();
     if (shouldStartOnOverview(selected.walkthrough)) {
       await this.showOverview();
       return;
@@ -623,6 +665,57 @@ export class WalkthroughPlayer implements vscode.Disposable {
     });
   }
 
+  /**
+   * Incrementally updates the active branch or explanation walkthrough based on new Git
+   * commits, publishing a new revision while carrying over existing Q&A threads.
+   */
+  public async updateActiveWalkthrough(): Promise<void> {
+    if (this.generation.running) {
+      return;
+    }
+    const language = effectiveLanguage();
+    const messages = messagesFor(language);
+    if (this.active === undefined) {
+      this.generation = { running: false, error: messages.noWalkthrough };
+      this.emit();
+      return;
+    }
+    const { workspaceRoot, walkthrough } = this.active;
+    const previousHead =
+      walkthrough.kind === "branch"
+        ? walkthrough.branchScope?.headCommit
+        : walkthrough.kind === "explanation"
+          ? walkthrough.sourceCommit
+          : undefined;
+    if (previousHead === undefined) {
+      this.generation = { running: false, error: messages.updateUnavailableError };
+      this.emit();
+      return;
+    }
+    const includeWorkingTree = walkthrough.branchScope?.includeWorkingTree ?? true;
+    const executeUpdate =
+      this.deps.runUpdate ??
+      ((root, promptOptions, callbacks) => runUpdateWalkthrough(root, promptOptions, callbacks));
+
+    await this.runWalkthroughGeneration({
+      language,
+      initialStage: messages.updateWalkthroughTitle,
+      ...(walkthrough.branchScope?.baseRef === undefined
+        ? {}
+        : { baseRef: walkthrough.branchScope.baseRef }),
+      logLabel: "Incremental walkthrough update",
+      missingPublishError: language.toLowerCase().startsWith("zh")
+        ? "Agent 已结束运行，但没有发布更新后的讲解。请确认已运行「配置 Agent 集成」且存在新的提交或改动。"
+        : "The agent finished without publishing an updated walkthrough. Confirm Setup Agent Integrations was run and that new commits or changes exist.",
+      run: (commonOptions, callbacks) =>
+        executeUpdate(
+          workspaceRoot,
+          { walkthrough, includeWorkingTree, ...commonOptions },
+          callbacks,
+        ),
+    });
+  }
+
   private async runWalkthroughGeneration(config: {
     readonly language: string;
     readonly initialStage: string;
@@ -898,6 +991,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     await this.store.delete(this.active);
     await deleteThreads(workspaceRoot, walkthrough.id);
     this.active = undefined;
+    this.updateAvailable = undefined;
     this.index = 0;
     this.inlineDiff = [];
     this.threads = EMPTY_THREADS;
@@ -961,6 +1055,9 @@ export class WalkthroughPlayer implements vscode.Disposable {
                 branch: session.walkthrough.branchScope.branch,
                 baseRef: session.walkthrough.branchScope.baseRef,
               }),
+          ...(session.walkthrough.update === undefined
+            ? {}
+            : { revision: session.walkthrough.update.revision }),
         }),
       ),
       ...(walkthrough === undefined
@@ -973,6 +1070,10 @@ export class WalkthroughPlayer implements vscode.Disposable {
             ...(walkthrough.branchScope === undefined
               ? {}
               : { branchScope: walkthrough.branchScope }),
+            ...(walkthrough.update === undefined ? {} : { update: walkthrough.update }),
+            ...(this.updateAvailable?.walkthroughId === walkthrough.id
+              ? { updateAvailable: this.updateAvailable }
+              : {}),
             goal: walkthrough.task.goal,
             agent: walkthrough.agent.kind,
           }),
@@ -1029,6 +1130,43 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.clearDecorations();
     this.stateEmitter.dispose();
     this.publishEmitter.dispose();
+  }
+
+  private async loadOrMigrateThreads(session: StoredWalkthrough): Promise<WalkthroughThreads> {
+    const { workspaceRoot, walkthrough } = session;
+    if (
+      walkthrough.update !== undefined &&
+      !(await hasSavedThreads(workspaceRoot, walkthrough.id))
+    ) {
+      const previous = await loadThreads(workspaceRoot, walkthrough.update.baseWalkthroughId);
+      if (Object.keys(previous.targets).length > 0) {
+        const migrated = migrateThreads(previous, walkthrough);
+        try {
+          await saveThreads(workspaceRoot, migrated);
+        } catch (error) {
+          this.output.warn(`Cannot persist migrated threads: ${errorMessage(error)}`);
+        }
+        return migrated;
+      }
+    }
+    return loadThreads(workspaceRoot, walkthrough.id);
+  }
+
+  private async computeUpdateAvailability(): Promise<WalkthroughUpdateAvailability | undefined> {
+    const current = this.active;
+    if (current === undefined) {
+      return undefined;
+    }
+    const inspect = this.deps.inspectUpdates ?? inspectWalkthroughUpdates;
+    try {
+      const available = await inspect(current.workspaceRoot, current.walkthrough);
+      if (this.active?.walkthrough.id !== current.walkthrough.id) {
+        return this.updateAvailable;
+      }
+      return available;
+    } catch {
+      return undefined;
+    }
   }
 
   private async resolvePrimaryWorkspaceRoot(): Promise<string | undefined> {
@@ -1206,6 +1344,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
           ...(child.anchor === undefined ? {} : { startLine: child.anchor.startLine }),
           ...(child.role === undefined ? {} : { role: child.role }),
           changeKind: child.changeKind,
+          ...(child.updateStatus === undefined ? {} : { updateStatus: child.updateStatus }),
         },
       ];
     });
@@ -1272,6 +1411,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
           ...(excerpt.length > 0 ? { excerpt } : {}),
           messageCount: thread?.messages.length ?? 0,
           reviewState: thread?.reviewState ?? "unread",
+          ...(step.updateStatus === undefined ? {} : { updateStatus: step.updateStatus }),
         },
       ];
     });

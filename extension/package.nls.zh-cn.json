@@ -32,6 +32,7 @@
   "command.explainBranch.title": "讲解当前分支",
   "command.explainBranchWithBase.title": "讲解分支 Diff（选择基线）...",
   "command.explainTopic.title": "讲解代码库或指定模块...",
+  "command.updateWalkthrough.title": "基于新提交增量更新当前讲解",
   "command.cancelGeneration.title": "取消生成讲解",
   "command.showOverview.title": "查看总体设计概览",
   "command.askStep.title": "追问该讲解步骤",

@@ -1202,6 +1202,143 @@ describe("WalkthroughPlayer", () => {
     silentTopicPlayer.dispose();
     noWorkspacePlayer.dispose();
   });
+
+  it("detects new commits, incrementally updates a walkthrough, and migrates Q&A threads to v2", async () => {
+    const v1 = buildWalkthrough(
+      workspace.workspaceRoot,
+      [
+        buildStep({
+          id: "ready",
+          path: "src/lib.rs",
+          startLine: 1,
+          endLine: 3,
+          text: "pub fn ready() -> bool {\n    true\n}",
+          title: "Expose readiness",
+        }),
+      ],
+      {
+        id: "branch-v1",
+        kind: "branch",
+        branchScope: {
+          branch: "feat/ready",
+          baseRef: "main",
+          mergeBase: "0000000",
+          headCommit: "1111111",
+          includeWorkingTree: true,
+          commits: [{ sha: "1111111", subject: "feat: initial" }],
+          changedFileCount: 1,
+          additions: 3,
+          deletions: 0,
+        },
+      },
+    );
+    await writeSession(workspace.dataDirectory, workspace.workspaceRoot, v1);
+
+    let currentHead = "2222222";
+    const updatePlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectUpdates: (_root, wt) =>
+          Promise.resolve(
+            wt.branchScope?.headCommit === currentHead
+              ? undefined
+              : {
+                  walkthroughId: wt.id,
+                  previousHeadCommit: wt.branchScope?.headCommit ?? "1111111",
+                  currentHeadCommit: currentHead,
+                  newCommitCount: 1,
+                  commits: [{ sha: "2222222", subject: "feat: tweak ready" }],
+                  rebased: false,
+                  dirtyFileCount: 0,
+                },
+          ),
+        runQuestion: () => Promise.resolve({ agent: "antigravity", text: "Saved answer." }),
+        runUpdate: async (_root, options, callbacks) => {
+          expect(options.walkthrough.id).toBe("branch-v1");
+          callbacks.onAgentSelected("antigravity");
+          const v2 = buildWalkthrough(
+            workspace.workspaceRoot,
+            [
+              {
+                ...buildStep({
+                  id: "ready",
+                  path: "src/lib.rs",
+                  startLine: 1,
+                  endLine: 3,
+                  text: "pub fn ready() -> bool {\n    true\n}",
+                  title: "Expose readiness (v2)",
+                }),
+                updateStatus: "updated",
+              },
+            ],
+            {
+              id: "branch-v2",
+              kind: "branch",
+              branchScope: {
+                branch: "feat/ready",
+                baseRef: "main",
+                mergeBase: "0000000",
+                headCommit: "2222222",
+                includeWorkingTree: true,
+                commits: [
+                  { sha: "2222222", subject: "feat: tweak ready" },
+                  { sha: "1111111", subject: "feat: initial" },
+                ],
+                changedFileCount: 1,
+                additions: 4,
+                deletions: 0,
+              },
+              update: {
+                baseWalkthroughId: "branch-v1",
+                previousHeadCommit: "1111111",
+                headCommit: "2222222",
+                revision: 2,
+                rebased: false,
+                summary: "Updated ready() step.",
+                commits: [{ sha: "2222222", subject: "feat: tweak ready" }],
+              },
+            },
+          );
+          await writeSession(workspace.dataDirectory, workspace.workspaceRoot, v2);
+          return { agent: "antigravity", text: "Updated." };
+        },
+      },
+    );
+
+    await updatePlayer.openLatest();
+    expect(updatePlayer.getState().updateAvailable?.newCommitCount).toBe(1);
+
+    // Record a Q&A turn on v1 before updating.
+    await updatePlayer.askQuestion("ready", "Why true?");
+    expect(updatePlayer.getState().threads.ready?.messages).toHaveLength(2);
+
+    await updatePlayer.updateActiveWalkthrough();
+    const after = updatePlayer.getState();
+    expect(after.activeSessionId).toBe("branch-v2");
+    expect(after.update?.revision).toBe(2);
+    expect(after.updateAvailable).toBeUndefined();
+    expect(after.sessions.find((s) => s.id === "branch-v2")?.revision).toBe(2);
+    expect(after.threads.ready?.messages).toHaveLength(2);
+    expect(after.steps[0]?.updateStatus).toBe("updated");
+
+    // Calling refreshUpdateAvailability after a newer commit appears lights up updateAvailable.
+    currentHead = "3333333";
+    await updatePlayer.refreshUpdateAvailability();
+    expect(updatePlayer.getState().updateAvailable?.currentHeadCommit).toBe("3333333");
+
+    // A change walkthrough without sourceCommit surfaces a clear error.
+    await publishTwoStepSession();
+    await updatePlayer.refresh();
+    await updatePlayer.select("session-1");
+    await updatePlayer.updateActiveWalkthrough();
+    expect(updatePlayer.getState().generation.error).toContain("no recorded Git commit");
+
+    updatePlayer.dispose();
+  });
 });
 
 describe("groupByFile", () => {

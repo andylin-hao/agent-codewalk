@@ -3,10 +3,11 @@ use std::{fs, path::Path, process::Command};
 use agent_codewalk_mcp::{
     CodeWalkService,
     model::{
-        AgentKind, BeginTaskRequest, ChangeKind, DiagramEdge, DiagramNode,
-        InspectBranchDiffRequest, OverviewDiagram, PublishBranchWalkthroughRequest,
-        PublishExplanationRequest, PublishWalkthroughRequest, StepInput, StepRole, Walkthrough,
-        WalkthroughKind, WalkthroughOverview,
+        AddStepInput, AgentKind, BeginTaskRequest, ChangeKind, DeltaStepStatus, DeltaStrategy,
+        DiagramEdge, DiagramNode, InspectBranchDiffRequest, InspectWalkthroughDeltaRequest,
+        OverviewDiagram, PublishBranchWalkthroughRequest, PublishExplanationRequest,
+        PublishWalkthroughRequest, StepInput, StepPatchInput, StepRole, StepUpdateStatus,
+        UpdateWalkthroughRequest, Walkthrough, WalkthroughKind, WalkthroughOverview,
     },
     storage::Storage,
 };
@@ -706,6 +707,361 @@ fn inspects_and_publishes_a_branch_diff_in_core_narrative_mode() {
     assert_eq!(walkthrough.steps[1].previous_text.as_deref(), Some("    1"));
     assert_eq!(walkthrough.uncovered_hunks.len(), 1);
     assert_eq!(walkthrough.uncovered_hunks[0].path, "src/notes.rs");
+}
+
+fn anchored_step(
+    id: &str,
+    path: &str,
+    start: u32,
+    end: u32,
+    title: &str,
+    explanation: &str,
+    flow_after: &[&str],
+) -> StepInput {
+    StepInput {
+        id: id.to_owned(),
+        path: Some(path.to_owned()),
+        start_line: Some(start),
+        end_line: Some(end),
+        title: title.to_owned(),
+        transition: None,
+        visual: None,
+        explanation: explanation.to_owned(),
+        role: Some(StepRole::Core),
+        flow_after: flow_after.iter().map(|s| (*s).to_owned()).collect(),
+        symbol: None,
+        parent_id: Some("ch".to_owned()),
+    }
+}
+
+fn step_range_patch(id: &str, start: u32, end: u32, explanation: &str) -> StepPatchInput {
+    StepPatchInput {
+        id: id.to_owned(),
+        path: None,
+        start_line: Some(start),
+        end_line: Some(end),
+        clear_anchor: None,
+        title: None,
+        transition: None,
+        clear_transition: None,
+        visual: None,
+        clear_visual: None,
+        explanation: Some(explanation.to_owned()),
+        role: None,
+        flow_after: None,
+        symbol: None,
+        parent_id: None,
+        clear_parent: None,
+    }
+}
+
+fn setup_incremental_branch_v1(workspace: &Path, service: &CodeWalkService) -> (String, String) {
+    git(workspace, &["branch", "-M", "main"]);
+    git(workspace, &["checkout", "-qb", "feat/incremental"]);
+    fs::write(
+        workspace.join("src/lib.rs"),
+        "pub fn alpha() -> i32 {\n    10\n}\n\npub fn beta() -> i32 {\n    20\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("src/keep.rs"),
+        "pub fn stable() -> bool {\n    true\n}\n",
+    )
+    .unwrap();
+    fs::write(workspace.join("src/obsolete.rs"), "pub fn legacy() {}\n").unwrap();
+    git(workspace, &["add", "."]);
+    git(workspace, &["commit", "-qm", "feat: initial branch work"]);
+
+    let v1 = service
+        .publish_branch_walkthrough(PublishBranchWalkthroughRequest {
+            base_ref: Some("main".to_owned()),
+            include_working_tree: Some(false),
+            title: "Initial feature".to_owned(),
+            summary: "Adds alpha, beta, stable, and legacy helpers.".to_owned(),
+            overview: None,
+            steps: vec![
+                StepInput {
+                    id: "ch".to_owned(),
+                    path: None,
+                    start_line: None,
+                    end_line: None,
+                    title: "Core chapter".to_owned(),
+                    transition: None,
+                    visual: None,
+                    explanation: "Groups the core branch steps.".to_owned(),
+                    role: Some(StepRole::Chapter),
+                    flow_after: Vec::new(),
+                    symbol: None,
+                    parent_id: None,
+                },
+                anchored_step(
+                    "step-alpha",
+                    "src/lib.rs",
+                    1,
+                    3,
+                    "Compute alpha",
+                    "Returns 10.",
+                    &[],
+                ),
+                anchored_step(
+                    "step-beta",
+                    "src/lib.rs",
+                    5,
+                    7,
+                    "Compute beta",
+                    "Returns 20.",
+                    &["step-alpha"],
+                ),
+                anchored_step(
+                    "step-stable",
+                    "src/keep.rs",
+                    1,
+                    3,
+                    "Stable helper",
+                    "Always true.",
+                    &[],
+                ),
+                anchored_step(
+                    "step-legacy",
+                    "src/obsolete.rs",
+                    1,
+                    1,
+                    "Legacy hook",
+                    "Temporary hook.",
+                    &[],
+                ),
+            ],
+            goal: None,
+            agent: AgentKind::Antigravity,
+            session_id: None,
+        })
+        .unwrap();
+    (v1.walkthrough_id, v1.session_path)
+}
+
+fn commit_incremental_branch_follow_up(workspace: &Path) {
+    fs::write(
+        workspace.join("src/lib.rs"),
+        "// expanded alpha\npub fn alpha() -> i32 {\n    let base = 10;\n    base + 5\n}\n\npub fn beta() -> i32 {\n    20\n}\n",
+    )
+    .unwrap();
+    fs::remove_file(workspace.join("src/obsolete.rs")).unwrap();
+    fs::write(
+        workspace.join("src/gamma.rs"),
+        "pub fn gamma() -> i32 {\n    30\n}\n",
+    )
+    .unwrap();
+    git(workspace, &["add", "-A"]);
+    git(
+        workspace,
+        &["commit", "-qm", "feat: expand alpha and add gamma"],
+    );
+}
+
+fn gamma_add_step() -> AddStepInput {
+    AddStepInput {
+        id: "step-gamma".to_owned(),
+        path: Some("src/gamma.rs".to_owned()),
+        start_line: Some(1),
+        end_line: Some(3),
+        title: "Add gamma helper".to_owned(),
+        transition: Some("Runs alongside beta to supply the third value.".to_owned()),
+        visual: None,
+        explanation: "Provides the new 30 constant.".to_owned(),
+        role: Some(StepRole::Core),
+        flow_after: vec!["step-beta".to_owned()],
+        symbol: Some("gamma".to_owned()),
+        parent_id: Some("ch".to_owned()),
+        insert_after: Some("step-beta".to_owned()),
+    }
+}
+
+#[test]
+fn incrementally_updates_branch_walkthrough_and_auto_relocates_shifted_steps() {
+    let workspace = tempdir().unwrap();
+    let state = tempdir().unwrap();
+    initialize_repository(workspace.path());
+    let service = CodeWalkService::new(
+        workspace.path(),
+        Storage::new(state.path().to_owned()).unwrap(),
+    )
+    .unwrap();
+    let (v1_id, v1_path) = setup_incremental_branch_v1(workspace.path(), &service);
+    commit_incremental_branch_follow_up(workspace.path());
+
+    let delta = service
+        .inspect_walkthrough_delta(&InspectWalkthroughDeltaRequest {
+            walkthrough_id: v1_id.clone(),
+            include_working_tree: Some(false),
+        })
+        .unwrap();
+    assert!(!delta.rebased);
+    assert_eq!(delta.strategy, DeltaStrategy::Incremental);
+    let impact = |id: &str| {
+        delta
+            .step_impacts
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap()
+    };
+    assert_eq!(impact("step-alpha").status, DeltaStepStatus::Modified);
+    assert_eq!(impact("step-beta").status, DeltaStepStatus::Shifted);
+    assert_eq!(impact("step-beta").relocated_start_line, Some(7));
+    assert_eq!(impact("step-stable").status, DeltaStepStatus::Unchanged);
+    assert_eq!(impact("step-legacy").status, DeltaStepStatus::Deleted);
+
+    let stale_err = service
+        .update_walkthrough(UpdateWalkthroughRequest {
+            base_walkthrough_id: v1_id.clone(),
+            include_working_tree: Some(false),
+            title: None,
+            summary: None,
+            overview: None,
+            update_summary: None,
+            update_steps: Vec::new(),
+            add_steps: Vec::new(),
+            remove_step_ids: vec!["step-legacy".to_owned()],
+            step_order: None,
+            agent: AgentKind::Antigravity,
+            session_id: None,
+        })
+        .unwrap_err();
+    assert!(stale_err.to_string().contains("step-alpha"));
+
+    let v2 = service
+        .update_walkthrough(UpdateWalkthroughRequest {
+            base_walkthrough_id: v1_id,
+            include_working_tree: Some(false),
+            title: None,
+            summary: None,
+            overview: None,
+            update_summary: Some("Expanded alpha, removed legacy hook, added gamma.".to_owned()),
+            update_steps: vec![step_range_patch(
+                "step-alpha",
+                1,
+                5,
+                "Computes base + 5 instead of a bare constant.",
+            )],
+            add_steps: vec![gamma_add_step()],
+            remove_step_ids: vec!["step-legacy".to_owned()],
+            step_order: None,
+            agent: AgentKind::Antigravity,
+            session_id: None,
+        })
+        .unwrap();
+
+    assert_eq!(v2.revision, 2);
+    assert_eq!(
+        (
+            v2.added_step_count,
+            v2.updated_step_count,
+            v2.shifted_step_count,
+            v2.unchanged_step_count
+        ),
+        (1, 1, 1, 2)
+    );
+    let saved_v2: Walkthrough =
+        serde_json::from_slice(&fs::read(&v2.session_path).unwrap()).unwrap();
+    let beta = saved_v2.steps.iter().find(|s| s.id == "step-beta").unwrap();
+    assert_eq!(beta.anchor.as_ref().unwrap().start_line, 7);
+    assert_eq!(beta.update_status, Some(StepUpdateStatus::Shifted));
+    assert_eq!(
+        saved_v2.flow_order,
+        vec!["ch", "step-alpha", "step-beta", "step-gamma", "step-stable"]
+    );
+    assert!(Path::new(&v1_path).is_file());
+}
+
+#[test]
+fn incrementally_updates_explanation_walkthrough_and_handles_amended_commits() {
+    let workspace = tempdir().unwrap();
+    let state = tempdir().unwrap();
+    initialize_repository(workspace.path());
+    let service = CodeWalkService::new(
+        workspace.path(),
+        Storage::new(state.path().to_owned()).unwrap(),
+    )
+    .unwrap();
+
+    let v1 = service
+        .publish_explanation(PublishExplanationRequest {
+            title: "How value() works".to_owned(),
+            summary: "Explains the single value helper.".to_owned(),
+            topic: "Explain value()".to_owned(),
+            overview: None,
+            steps: vec![StepInput {
+                parent_id: None,
+                role: Some(StepRole::Entry),
+                ..anchored_step(
+                    "value-fn",
+                    "src/lib.rs",
+                    1,
+                    3,
+                    "Return default",
+                    "Returns 1.",
+                    &[],
+                )
+            }],
+            agent: AgentKind::Codex,
+            session_id: None,
+        })
+        .unwrap();
+
+    let saved_v1: Walkthrough =
+        serde_json::from_slice(&fs::read(&v1.session_path).unwrap()).unwrap();
+    assert!(saved_v1.source_commit.is_some());
+
+    fs::write(
+        workspace.path().join("src/lib.rs"),
+        "pub fn value() -> i32 {\n    7\n}\n",
+    )
+    .unwrap();
+    git(workspace.path(), &["add", "."]);
+    git(
+        workspace.path(),
+        &["commit", "--amend", "-qm", "initial amended"],
+    );
+
+    let delta = service
+        .inspect_walkthrough_delta(&InspectWalkthroughDeltaRequest {
+            walkthrough_id: v1.walkthrough_id.clone(),
+            include_working_tree: Some(false),
+        })
+        .unwrap();
+    assert!(delta.rebased);
+    assert_eq!(delta.step_impacts[0].status, DeltaStepStatus::Modified);
+
+    let v2 = service
+        .update_walkthrough(UpdateWalkthroughRequest {
+            base_walkthrough_id: v1.walkthrough_id,
+            include_working_tree: Some(false),
+            title: None,
+            summary: Some("Explains the updated default value.".to_owned()),
+            overview: None,
+            update_summary: Some("Reflected amended default value 7.".to_owned()),
+            update_steps: vec![step_range_patch("value-fn", 1, 3, "Now returns 7.")],
+            add_steps: Vec::new(),
+            remove_step_ids: Vec::new(),
+            step_order: None,
+            agent: AgentKind::Codex,
+            session_id: None,
+        })
+        .unwrap();
+
+    let saved_v2: Walkthrough =
+        serde_json::from_slice(&fs::read(&v2.session_path).unwrap()).unwrap();
+    assert_eq!(saved_v2.kind, WalkthroughKind::Explanation);
+    assert!(saved_v2.changed_hunks.is_empty());
+    assert_eq!(saved_v2.steps[0].change_kind, ChangeKind::Context);
+    assert_eq!(
+        saved_v2.steps[0].update_status,
+        Some(StepUpdateStatus::Updated)
+    );
+    assert_eq!(saved_v2.update.as_ref().and_then(|u| u.rebased), Some(true));
+    assert_eq!(
+        saved_v2.source_commit.as_deref(),
+        saved_v2.update.as_ref().map(|u| u.head_commit.as_str())
+    );
 }
 
 fn initialize_repository(workspace: &Path) {

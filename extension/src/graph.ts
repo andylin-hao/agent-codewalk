@@ -59,6 +59,7 @@ export function buildGraph(
       row,
       messageCount: step.messageCount,
       reviewState: step.reviewState,
+      ...(step.updateStatus === undefined ? {} : { updateStatus: step.updateStatus }),
     });
     for (const id of step.flowAfter) {
       if (known.has(id)) {

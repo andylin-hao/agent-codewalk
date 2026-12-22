@@ -33,7 +33,7 @@ export type WalkthroughKind = "change" | "explanation" | "branch";
 /** What a step's highlight means. `context` marks unchanged code or a conceptual chapter. */
 export type ChangeKind = "add" | "modify" | "delete" | "rename" | "context";
 
-/** The narrative role a step plays inside the overall design. */
+/** Narrative role a step plays inside the overall design. */
 export type StepRole =
   | "chapter"
   | "entry"
@@ -43,6 +43,9 @@ export type StepRole =
   | "guard"
   | "test"
   | "context";
+
+/** How a step changed relative to the previous revision during an incremental commit update. */
+export type StepUpdateStatus = "added" | "updated" | "shifted" | "unchanged";
 
 export type BranchTone = "normal" | "ok" | "warn" | "error";
 export type LayoutDirection = "horizontal" | "vertical";
@@ -163,6 +166,28 @@ export interface BranchScope {
   readonly deletions: number;
 }
 
+/** Metadata recording how a walkthrough revision was incrementally updated from an earlier one. */
+export interface WalkthroughUpdate {
+  readonly baseWalkthroughId: string;
+  readonly previousHeadCommit: string;
+  readonly headCommit: string;
+  readonly revision: number;
+  readonly rebased?: boolean;
+  readonly summary?: string;
+  readonly commits?: readonly BranchCommit[];
+}
+
+/** Live Git status indicating newer commits are available to update the active walkthrough. */
+export interface WalkthroughUpdateAvailability {
+  readonly walkthroughId: string;
+  readonly previousHeadCommit: string;
+  readonly currentHeadCommit: string;
+  readonly newCommitCount: number;
+  readonly commits: readonly BranchCommit[];
+  readonly rebased: boolean;
+  readonly dirtyFileCount: number;
+}
+
 export interface WalkthroughStep {
   readonly id: string;
   /** The step this one details. Absent at the top level. */
@@ -186,6 +211,8 @@ export interface WalkthroughStep {
   readonly targetAvailable: boolean;
   /** Baseline text this step replaced, when a diff can be shown. */
   readonly previousText?: string;
+  /** How this step changed relative to the previous revision during an incremental update. */
+  readonly updateStatus?: StepUpdateStatus;
 }
 
 export interface ChangeHunk {
@@ -211,6 +238,8 @@ export interface Walkthrough {
   readonly summary: string;
   readonly overview?: WalkthroughOverview;
   readonly branchScope?: BranchScope;
+  readonly sourceCommit?: string;
+  readonly update?: WalkthroughUpdate;
   readonly agent: { readonly kind: AgentKind; readonly sessionId?: string };
   readonly task: {
     readonly id: string;
@@ -244,6 +273,7 @@ export interface SessionSummary {
   readonly agent: AgentKind;
   readonly branch?: string;
   readonly baseRef?: string;
+  readonly revision?: number;
 }
 
 /** Review progress marker attached locally to a step or the overview. */
@@ -301,6 +331,7 @@ export interface ChapterChildSummary {
   readonly startLine?: number;
   readonly role?: StepRole;
   readonly changeKind: ChangeKind;
+  readonly updateStatus?: StepUpdateStatus;
 }
 
 /** One file in the collapsed inventory of changed files omitted from core narrative steps. */
@@ -314,6 +345,7 @@ export interface UncoveredFileGroup {
 export interface BranchInfo {
   readonly isGitRepo: boolean;
   readonly branch?: string;
+  readonly headCommit?: string;
   readonly defaultBaseRef?: string;
   readonly baseCandidates: readonly string[];
   readonly dirtyFileCount: number;
@@ -366,6 +398,7 @@ export interface StepSummary {
   readonly excerpt?: string;
   readonly messageCount: number;
   readonly reviewState: StepReviewState;
+  readonly updateStatus?: StepUpdateStatus;
 }
 
 /** One node of the execution-flow rail, already assigned to a row and a lane. */
@@ -389,6 +422,7 @@ export interface GraphNode {
   readonly row: number;
   readonly messageCount: number;
   readonly reviewState: StepReviewState;
+  readonly updateStatus?: StepUpdateStatus;
 }
 
 /** A dependency edge, drawn from a predecessor down to the step that follows it. */
@@ -422,6 +456,8 @@ export interface ViewState {
   readonly summary?: string;
   readonly overview?: WalkthroughOverview;
   readonly branchScope?: BranchScope;
+  readonly update?: WalkthroughUpdate;
+  readonly updateAvailable?: WalkthroughUpdateAvailability;
   readonly goal?: string;
   readonly agent?: AgentKind;
   readonly mode: ExplanationMode;

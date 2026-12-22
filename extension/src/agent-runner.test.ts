@@ -10,6 +10,7 @@ import {
   buildCliInvocation,
   buildQuestionPrompt,
   buildTopicExplanationPrompt,
+  buildUpdateWalkthroughPrompt,
   createAgentStreamTracker,
   defaultCliExecutor,
   defaultExecutableExists,
@@ -18,6 +19,7 @@ import {
   runBranchWalkthrough,
   runFollowUpQuestion,
   runTopicExplanation,
+  runUpdateWalkthrough,
   type AgentProgressUpdate,
   type CliExecutionInput,
 } from "./agent-runner.js";
@@ -71,6 +73,8 @@ describe("buildCliInvocation", () => {
     expect(claudeBranch.args).toContain("dontAsk");
     expect(claudeBranch.args).not.toContain("--effort");
     expect(claudeBranch.args.join(" ")).toContain("publish_branch_walkthrough");
+    expect(claudeBranch.args.join(" ")).toContain("inspect_walkthrough_delta");
+    expect(claudeBranch.args.join(" ")).toContain("update_walkthrough");
     expect(claudeBranch.stdinText).toBe("hi");
 
     const claudeHigh = buildCliInvocation("claude-code", "/repo", "walkthrough", "hi", undefined, "high");
@@ -637,5 +641,67 @@ describe("runBranchWalkthrough & runFollowUpQuestion", () => {
 
     expect(await defaultExecutableExists("definitely-not-a-real-binary-xyz")).toBe(false);
     expect(await defaultExecutableExists(path.basename(process.execPath, ".exe"))).toBe(true);
+  });
+});
+
+describe("buildUpdateWalkthroughPrompt and runUpdateWalkthrough", () => {
+  it("guides incremental patch updates in Chinese and English and invokes the selected CLI", async () => {
+    const walkthrough = buildWalkthrough(
+      "/repo",
+      [
+        buildStep({
+          id: "step-1",
+          path: "src/lib.rs",
+          startLine: 1,
+          endLine: 3,
+          text: "fn a() {}",
+        }),
+      ],
+      { id: "wt-base", kind: "branch", title: "Slab planner" },
+    );
+
+    const zh = buildUpdateWalkthroughPrompt({
+      walkthrough,
+      includeWorkingTree: true,
+      language: "zh-CN",
+      agent: "antigravity",
+    });
+    expect(zh).toContain("inspect_walkthrough_delta");
+    expect(zh).toContain("update_walkthrough");
+    expect(zh).toContain("wt-base");
+    expect(zh).toContain("updateSteps");
+    expect(zh).toContain("slab");
+
+    const en = buildUpdateWalkthroughPrompt({
+      walkthrough,
+      includeWorkingTree: false,
+      language: "en",
+      agent: "claude-code",
+    });
+    expect(en).toContain("inspect_walkthrough_delta");
+    expect(en).toContain("update_walkthrough");
+    expect(en).toContain("includeWorkingTree=false");
+    expect(en).toContain("keeping its original `id`");
+
+    let captured: CliExecutionInput | undefined;
+    const result = await runUpdateWalkthrough(
+      "/repo",
+      {
+        walkthrough,
+        includeWorkingTree: true,
+        language: "en",
+        preferredAgent: "antigravity",
+      },
+      {
+        checkExists: (name) => Promise.resolve(name === "agy"),
+        execute: (input) => {
+          captured = input;
+          return Promise.resolve({ exitCode: 0, stdout: "Updated.", stderr: "" });
+        },
+      },
+    );
+    expect(result.agent).toBe("antigravity");
+    expect(captured?.command).toBe("agy");
+    expect(captured?.args.join(" ")).toContain("wt-base");
   });
 });

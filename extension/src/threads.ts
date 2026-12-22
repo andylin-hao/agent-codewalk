@@ -64,6 +64,61 @@ export async function deleteThreads(workspaceRoot: string, walkthroughId: string
   await fs.rm(threadFilePath(workspaceRoot, walkthroughId), { force: true });
 }
 
+/** Returns whether a saved thread sidecar already exists for a walkthrough session. */
+export async function hasSavedThreads(
+  workspaceRoot: string,
+  walkthroughId: string,
+): Promise<boolean> {
+  try {
+    await fs.access(threadFilePath(workspaceRoot, walkthroughId));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Carries Q&A threads, pinned notes, and review marks forward from a base walkthrough to
+ * an incrementally updated revision, matching targets by stable `step.id`.
+ *
+ * Steps whose code was updated reset `"read"` back to `"unread"` so the reader notices
+ * the change, while preserving `"question"` flags and every Q&A message verbatim.
+ */
+export function migrateThreads(
+  previous: WalkthroughThreads,
+  updated: Walkthrough,
+): WalkthroughThreads {
+  const targets: Record<string, TargetThread> = {};
+  const overview = previous.targets[OVERVIEW_TARGET_ID];
+  if (overview !== undefined && (overview.messages.length > 0 || overview.reviewState !== "unread")) {
+    targets[OVERVIEW_TARGET_ID] = {
+      reviewState: overview.reviewState,
+      messages: [...overview.messages],
+    };
+  }
+  for (const step of updated.steps) {
+    const existing = previous.targets[step.id];
+    if (existing === undefined) {
+      continue;
+    }
+    if (existing.messages.length === 0 && existing.reviewState === "unread") {
+      continue;
+    }
+    const reviewState: StepReviewState =
+      step.updateStatus === "updated" && existing.reviewState === "read"
+        ? "unread"
+        : existing.reviewState;
+    targets[step.id] = {
+      reviewState,
+      messages: [...existing.messages],
+    };
+  }
+  return {
+    walkthroughId: updated.id,
+    targets,
+  };
+}
+
 /** Strictly validates untrusted thread JSON read from disk. */
 export function parseWalkthroughThreads(
   value: unknown,

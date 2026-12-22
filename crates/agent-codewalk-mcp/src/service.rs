@@ -14,14 +14,16 @@ use crate::{
         calculate_changes, create_baseline, create_degraded_baseline, detect_renamed_destinations,
         resolve_workspace_path, validate_non_empty,
     },
-    branch::calculate_branch_diff,
+    branch::{calculate_branch_diff, current_head_commit},
+    delta,
     model::{
         BeginTaskRequest, BeginTaskResult, BranchDiffInspection, ChangeHunk, ChangeKind,
-        CodeAnchor, HunkDetail, InspectBranchDiffRequest, OverviewDiagram,
-        PublishBranchWalkthroughRequest, PublishExplanationRequest, PublishWalkthroughRequest,
-        PublishWalkthroughResult, ResolvedStep, StepInput, StepRole, StepVisual, TaskStatusResult,
-        Walkthrough, WalkthroughAgent, WalkthroughKind, WalkthroughOverview, WalkthroughStep,
-        WalkthroughTask,
+        CodeAnchor, HunkDetail, InspectBranchDiffRequest, InspectWalkthroughDeltaRequest,
+        OverviewDiagram, PublishBranchWalkthroughRequest, PublishExplanationRequest,
+        PublishWalkthroughRequest, PublishWalkthroughResult, ResolvedStep, StepInput, StepRole,
+        StepVisual, TaskStatusResult, UpdateWalkthroughRequest, UpdateWalkthroughResult,
+        Walkthrough, WalkthroughAgent, WalkthroughDeltaInspection, WalkthroughKind,
+        WalkthroughOverview, WalkthroughStep, WalkthroughTask,
     },
     storage::Storage,
 };
@@ -191,6 +193,8 @@ impl CodeWalkService {
             summary: request.summary,
             overview: request.overview,
             branch_scope: Some(branch_data.scope),
+            source_commit: None,
+            update: None,
             agent: WalkthroughAgent {
                 kind: request.agent,
                 session_id: request.session_id,
@@ -296,6 +300,8 @@ impl CodeWalkService {
             summary: request.summary,
             overview: request.overview,
             branch_scope: None,
+            source_commit: None,
+            update: None,
             agent: WalkthroughAgent {
                 kind: manifest.agent,
                 session_id: manifest.session_id,
@@ -372,6 +378,8 @@ impl CodeWalkService {
             summary: request.summary,
             overview: request.overview,
             branch_scope: None,
+            source_commit: current_head_commit(&self.workspace_root),
+            update: None,
             agent: WalkthroughAgent {
                 kind: request.agent,
                 session_id: request.session_id,
@@ -402,6 +410,33 @@ impl CodeWalkService {
             excluded_changes: Vec::new(),
             warnings: Vec::new(),
         })
+    }
+
+    /// Inspects how new commits or workspace edits affect an existing walkthrough.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session cannot be loaded, has no recorded source commit,
+    /// or Git delta inspection fails.
+    pub fn inspect_walkthrough_delta(
+        &self,
+        request: &InspectWalkthroughDeltaRequest,
+    ) -> Result<WalkthroughDeltaInspection> {
+        delta::inspect_walkthrough_delta(self, request)
+    }
+
+    /// Applies an incremental patch to an existing branch or explanation walkthrough and
+    /// publishes a new validated revision while preserving the base session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the base session is missing, no changes occurred, a kept step
+    /// no longer matches live code, or the merged walkthrough fails validation.
+    pub fn update_walkthrough(
+        &self,
+        request: UpdateWalkthroughRequest,
+    ) -> Result<UpdateWalkthroughResult> {
+        delta::update_walkthrough(self, request)
     }
 
     /// Idempotently removes an unpublished task baseline.
@@ -445,6 +480,10 @@ impl CodeWalkService {
         self.storage.root()
     }
 
+    pub(crate) fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
     /// Returns the number of unpublished task baselines for this workspace.
     ///
     /// # Errors
@@ -456,7 +495,7 @@ impl CodeWalkService {
 
     /// Builds a step for a tour, which must point at code that exists right now unless it
     /// is a conceptual chapter parent.
-    fn explanation_step(&self, step: ResolvedStep) -> Result<WalkthroughStep> {
+    pub(crate) fn explanation_step(&self, step: ResolvedStep) -> Result<WalkthroughStep> {
         let Some(normalized_path) = step.path else {
             return Ok(conceptual_step(step));
         };
@@ -494,10 +533,11 @@ impl CodeWalkService {
             flow_after: step.input.flow_after,
             target_available: true,
             previous_text: None,
+            update_status: None,
         })
     }
 
-    fn enrich_step(
+    pub(crate) fn enrich_step(
         &self,
         step: ResolvedStep,
         details: &[HunkDetail],
@@ -552,6 +592,7 @@ impl CodeWalkService {
             flow_after: step.input.flow_after,
             target_available,
             previous_text: previous_text(&overlapping),
+            update_status: None,
         })
     }
 }
@@ -591,6 +632,7 @@ fn conceptual_step(step: ResolvedStep) -> WalkthroughStep {
         flow_after: step.input.flow_after,
         target_available: false,
         previous_text: None,
+        update_status: None,
     }
 }
 
@@ -640,7 +682,7 @@ fn validate_publish_request(request: &PublishWalkthroughRequest) -> Result<()> {
 }
 
 /// Validates the parts shared across change, branch, and explanation publications.
-fn validate_common<'a>(
+pub(crate) fn validate_common<'a>(
     title: &str,
     summary: &str,
     overview: Option<&WalkthroughOverview>,
@@ -940,7 +982,7 @@ fn validate_sequence_visual(
     Ok(())
 }
 
-fn validate_bounded(field: &str, value: &str, maximum: usize) -> Result<()> {
+pub(crate) fn validate_bounded(field: &str, value: &str, maximum: usize) -> Result<()> {
     validate_non_empty(field, value)?;
     if value.chars().count() > maximum {
         return Err(CodeWalkError::InvalidRequest(format!(
@@ -951,7 +993,7 @@ fn validate_bounded(field: &str, value: &str, maximum: usize) -> Result<()> {
 }
 
 /// Returns every changed hunk that no anchored step overlaps, in publication order.
-fn uncovered_hunks(steps: &[ResolvedStep], details: &[HunkDetail]) -> Vec<ChangeHunk> {
+pub(crate) fn uncovered_hunks(steps: &[ResolvedStep], details: &[HunkDetail]) -> Vec<ChangeHunk> {
     details
         .iter()
         .map(|detail| &detail.hunk)
@@ -968,7 +1010,7 @@ fn uncovered_hunks(steps: &[ResolvedStep], details: &[HunkDetail]) -> Vec<Change
 }
 
 /// Settles the parent/child structure and every step's code range (or conceptual status).
-fn resolve_hierarchy(steps: &[StepInput]) -> Result<Vec<ResolvedStep>> {
+pub(crate) fn resolve_hierarchy(steps: &[StepInput]) -> Result<Vec<ResolvedStep>> {
     let index: BTreeMap<&str, usize> = steps
         .iter()
         .enumerate()
@@ -1208,7 +1250,12 @@ fn previous_text(overlapping: &[&HunkDetail]) -> Option<String> {
     Some(format!("{truncated}\n… truncated"))
 }
 
-fn ranges_overlap(left_start: u32, left_end: u32, right_start: u32, right_end: u32) -> bool {
+pub(crate) fn ranges_overlap(
+    left_start: u32,
+    left_end: u32,
+    right_start: u32,
+    right_end: u32,
+) -> bool {
     left_start <= right_end && right_start <= left_end
 }
 
@@ -1251,7 +1298,7 @@ fn make_deleted_anchor(input: &StepInput) -> CodeAnchor {
     }
 }
 
-fn hash_text(value: &str) -> String {
+pub(crate) fn hash_text(value: &str) -> String {
     let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
     hex::encode(Sha256::digest(normalized.as_bytes()))
 }
@@ -1337,7 +1384,7 @@ fn reading_rank(path: &str) -> u8 {
     u8::from(configuration)
 }
 
-fn file_order(steps: &[WalkthroughStep]) -> Vec<String> {
+pub(crate) fn file_order(steps: &[WalkthroughStep]) -> Vec<String> {
     let published_index: BTreeMap<&str, u32> = steps
         .iter()
         .enumerate()
@@ -1373,11 +1420,14 @@ fn file_order(steps: &[WalkthroughStep]) -> Vec<String> {
     })
 }
 
-fn published_order(steps: &[WalkthroughStep]) -> Vec<String> {
+pub(crate) fn published_order(steps: &[WalkthroughStep]) -> Vec<String> {
     steps.iter().map(|step| step.id.clone()).collect()
 }
 
-fn flow_order(steps: &[WalkthroughStep], stable_order: &[String]) -> Result<Vec<String>> {
+pub(crate) fn flow_order(
+    steps: &[WalkthroughStep],
+    stable_order: &[String],
+) -> Result<Vec<String>> {
     let rank: BTreeMap<&str, usize> = stable_order
         .iter()
         .enumerate()
@@ -1500,6 +1550,7 @@ mod tests {
             flow_after: flow_after.iter().map(|value| (*value).to_owned()).collect(),
             target_available: true,
             previous_text: None,
+            update_status: None,
         }
     }
 

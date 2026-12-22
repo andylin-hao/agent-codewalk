@@ -67,6 +67,13 @@ export interface TopicPromptOptions {
   readonly agent: LocalCliAgent;
 }
 
+export interface UpdatePromptOptions {
+  readonly walkthrough: Walkthrough;
+  readonly includeWorkingTree: boolean;
+  readonly language: string;
+  readonly agent: LocalCliAgent;
+}
+
 export interface QuestionPromptOptions {
   readonly walkthrough: Walkthrough;
   readonly step?: WalkthroughStep;
@@ -161,7 +168,7 @@ export function buildCliInvocation(
     case "claude-code": {
       const allowed =
         mode === "walkthrough"
-          ? "Read,Glob,Grep,mcp__agent-codewalk__inspect_branch_diff,mcp__agent-codewalk__publish_branch_walkthrough,mcp__agent-codewalk__publish_explanation"
+          ? "Read,Glob,Grep,mcp__agent-codewalk__inspect_branch_diff,mcp__agent-codewalk__publish_branch_walkthrough,mcp__agent-codewalk__inspect_walkthrough_delta,mcp__agent-codewalk__update_walkthrough,mcp__agent-codewalk__publish_explanation"
           : "Read,Glob,Grep";
       const args = [
         "-p",
@@ -393,6 +400,66 @@ export function buildTopicExplanationPrompt(options: TopicPromptOptions): string
   ].join("\n");
 }
 
+/** Builds an incremental prompt that updates an existing walkthrough based only on new commits. */
+export function buildUpdateWalkthroughPrompt(options: UpdatePromptOptions): string {
+  const chinese = options.language.toLowerCase().startsWith("zh");
+  const workingTreeNote = options.includeWorkingTree
+    ? chinese
+      ? "includeWorkingTree=true（包含当前工作区未提交改动）"
+      : "includeWorkingTree=true (include uncommitted workspace edits)"
+    : chinese
+      ? "includeWorkingTree=false（仅对比已提交的新 commit）"
+      : "includeWorkingTree=false (compare committed changes only)";
+
+  if (chinese) {
+    return [
+      "请使用 Agent CodeWalk MCP 工具，基于最新提交**增量更新**已有代码讲解，不要从头重写未受影响的部分，也绝对不要修改任何仓库文件。",
+      "",
+      `目标已有讲解 ID：\`${options.walkthrough.id}\`（类型：${options.walkthrough.kind}，标题：${options.walkthrough.title}）`,
+      "",
+      "执行步骤：",
+      `1. 先调用 \`inspect_walkthrough_delta\`（walkthroughId="${options.walkthrough.id}"，${workingTreeNote}），获取新提交列表、增量改动文件与每个已有步骤的受影响分类（\`unchanged\` / \`shifted\` / \`modified\` / \`deleted\`）。`,
+      "2. **省时高效只读**：只阅读 `deltaFiles` 中改动到的文件，以及新引入核心符号的调用方（用于维持入口先导链路）；**严禁重读所有步骤都为 `unchanged` 或 `shifted` 的无关文件**。",
+      `3. 调用 \`update_walkthrough\`（baseWalkthroughId="${options.walkthrough.id}"，agent="${options.agent}"，保持相同 includeWorkingTree）：`,
+      "   - **只传补丁，不要重发未改步骤**：",
+      "     * `unchanged` 与 `shifted` 步骤由 companion 自动原样继承并自动修正漂移行号，**无需放入 `updateSteps`**（除非新提交让你需要微调其措辞或 `transition`）。",
+      "     * `modified` 步骤放入 `updateSteps`，**保留原 `id`**，更新精确新行号、`explanation`、`transition` 和按需的 `visual`。",
+      "     * `deleted` 或已废弃的步骤放入 `removeStepIds`。",
+      "     * 新提交引入的核心逻辑放入 `addSteps`（写清 `parentId`、`insertAfter` 或通过 `stepOrder` 排好顺序，补齐入口/调用方与 `transition`）。",
+      "     * 仅当新提交改变了总体目标、核心架构、关键要点或架构图节点映射（或删除了被架构图引用的步骤）时，才传新的 `overview`；否则省略自动沿用。",
+      "     * 若 `inspect_walkthrough_delta` 返回 `strategy: \"rewrite-recommended\"`，允许大范围重组章节与步骤以保持脉络清晰。",
+      "     * 务必填写简洁的 `updateSummary`（1~2 句话说明这次新提交带来了哪些讲解更新）。",
+      CHINESE_NARRATIVE_CONTINUITY_RULES,
+      CHINESE_STEP_VISUAL_RULES,
+      CHINESE_TECHNICAL_STYLE_RULES,
+      "4. 更新发布成功后用一句话简短确认即可。",
+    ].join("\n");
+  }
+
+  return [
+    "Use the Agent CodeWalk MCP tools to **incrementally update** an existing walkthrough based on new commits without rewriting unaffected sections. Never modify any files.",
+    "",
+    `Base walkthrough ID: \`${options.walkthrough.id}\` (kind: ${options.walkthrough.kind}, title: ${options.walkthrough.title})`,
+    "",
+    "Instructions:",
+    `1. Call \`inspect_walkthrough_delta\` first (walkthroughId="${options.walkthrough.id}", ${workingTreeNote}) to see the new commits, delta files, and per-step impact classification (\`unchanged\`, \`shifted\`, \`modified\`, \`deleted\`).`,
+    "2. **Read only what changed**: read the files in `deltaFiles` plus targeted caller searches for newly introduced symbols; do NOT re-read untouched files whose steps are all `unchanged` or `shifted`.",
+    `3. Call \`update_walkthrough\` (baseWalkthroughId="${options.walkthrough.id}", agent="${options.agent}", matching includeWorkingTree):`,
+    "   - **Submit only incremental patches**:",
+    "     * Omit `unchanged` and `shifted` steps—the companion carries them over automatically and relocates shifted line numbers deterministically.",
+    "     * Put every `modified` step in `updateSteps`, **keeping its original `id`** so existing Q&A threads stay attached, and update its line range, `explanation`, `transition`, and optional `visual`.",
+    "     * Put `deleted` or obsolete step IDs in `removeStepIds`.",
+    "     * Put new core code blocks introduced by the new commits in `addSteps` (set `parentId` and `insertAfter`, or pass `stepOrder`).",
+    "     * Pass `overview` ONLY if the new commits changed the overall problem, design, takeaways, or diagram links (or if a removed step was referenced by `overview.diagram`).",
+    "     * If `inspect_walkthrough_delta` reports `strategy: \"rewrite-recommended\"`, feel free to reorganize chapters so the narrative stays cohesive.",
+    "     * Provide a concise 1-2 sentence `updateSummary` explaining what changed in this revision.",
+    ENGLISH_NARRATIVE_CONTINUITY_RULES,
+    ENGLISH_STEP_VISUAL_RULES,
+    "   - Write clear, concise English.",
+    "4. Once published, reply with a one-sentence confirmation.",
+  ].join("\n");
+}
+
 function styleInstruction(style: BranchWalkthroughStyle, chinese: boolean): string {
   if (chinese) {
     switch (style) {
@@ -552,6 +619,20 @@ export async function runTopicExplanation(
     workspaceRoot,
     options,
     (agent) => buildTopicExplanationPrompt({ ...options, agent }),
+    deps,
+  );
+}
+
+/** Runs a local agent CLI to incrementally update an existing walkthrough for new commits. */
+export async function runUpdateWalkthrough(
+  workspaceRoot: string,
+  options: Omit<UpdatePromptOptions, "agent"> & WalkthroughRunOptions,
+  deps: WalkthroughRunDeps = {},
+): Promise<AgentRunResult> {
+  return runWalkthroughWithAgent(
+    workspaceRoot,
+    options,
+    (agent) => buildUpdateWalkthroughPrompt({ ...options, agent }),
     deps,
   );
 }

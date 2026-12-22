@@ -7,7 +7,9 @@ import {
   buildReviewMarkdown,
   computeInlineDiff,
   deleteThreads,
+  hasSavedThreads,
   loadThreads,
+  migrateThreads,
   parseWalkthroughThreads,
   saveThreads,
   toggleMessagePin,
@@ -66,10 +68,66 @@ describe("thread storage and validation", () => {
     expect(toggleMessagePin(loaded, "missing", "m2")).toBe(loaded);
 
     await deleteThreads(workspace.workspaceRoot, "session-1");
+    expect(await hasSavedThreads(workspace.workspaceRoot, "session-1")).toBe(false);
     expect(await loadThreads(workspace.workspaceRoot, "session-1")).toEqual({
       walkthroughId: "session-1",
       targets: {},
     });
+  });
+
+  it("migrates Q&A threads across incremental revisions while re-flagging updated read steps", async () => {
+    let previous = appendThreadMessage(
+      { walkthroughId: "v1", targets: {} },
+      OVERVIEW_TARGET_ID,
+      { id: "o1", role: "user", text: "Architecture question", createdAt: "2026-01-01T00:00:00Z" },
+    );
+    previous = withReviewState(previous, "keep", "read");
+    previous = appendThreadMessage(previous, "changed-read", {
+      id: "m1",
+      role: "assistant",
+      text: "Pinned note",
+      createdAt: "2026-01-01T00:00:01Z",
+      pinned: true,
+    });
+    previous = withReviewState(previous, "changed-read", "read");
+    previous = withReviewState(previous, "changed-q", "question");
+    previous = withReviewState(previous, "removed", "read");
+
+    const v2 = buildWalkthrough(
+      workspace.workspaceRoot,
+      [
+        {
+          ...buildStep({ id: "keep", path: "src/a.rs", startLine: 1, endLine: 2, text: "a" }),
+          updateStatus: "unchanged",
+        },
+        {
+          ...buildStep({ id: "changed-read", path: "src/b.rs", startLine: 1, endLine: 2, text: "b" }),
+          updateStatus: "updated",
+        },
+        {
+          ...buildStep({ id: "changed-q", path: "src/c.rs", startLine: 1, endLine: 2, text: "c" }),
+          updateStatus: "updated",
+        },
+        {
+          ...buildStep({ id: "brand-new", path: "src/d.rs", startLine: 1, endLine: 2, text: "d" }),
+          updateStatus: "added",
+        },
+      ],
+      { id: "v2" },
+    );
+
+    const migrated = migrateThreads(previous, v2);
+    expect(migrated.walkthroughId).toBe("v2");
+    expect(migrated.targets[OVERVIEW_TARGET_ID]?.messages).toHaveLength(1);
+    expect(migrated.targets.keep?.reviewState).toBe("read");
+    expect(migrated.targets["changed-read"]?.reviewState).toBe("unread");
+    expect(migrated.targets["changed-read"]?.messages[0]?.pinned).toBe(true);
+    expect(migrated.targets["changed-q"]?.reviewState).toBe("question");
+    expect(migrated.targets.removed).toBeUndefined();
+    expect(migrated.targets["brand-new"]).toBeUndefined();
+
+    await saveThreads(workspace.workspaceRoot, migrated);
+    expect(await hasSavedThreads(workspace.workspaceRoot, "v2")).toBe(true);
   });
 
   it("ignores malformed thread records safely", () => {

@@ -243,6 +243,7 @@ interface MockState {
   codeLensProviders: unknown[];
   contentProviders: Map<string, unknown>;
   configurationListeners: ((event: MockConfigurationChange) => void)[];
+  windowStateListeners: ((state: { readonly focused: boolean }) => void)[];
   quickPickResponses: unknown[];
   quickPickRequests: unknown[][];
   inputBoxResponses: (string | undefined)[];
@@ -273,6 +274,7 @@ function createState(): MockState {
     codeLensProviders: [],
     contentProviders: new Map<string, unknown>(),
     configurationListeners: [],
+    windowStateListeners: [],
     quickPickResponses: [],
     quickPickRequests: [],
     inputBoxResponses: [],
@@ -386,6 +388,15 @@ export const window = {
   },
   onDidChangeVisibleTextEditors(listener: (editors: readonly MockTextEditor[]) => void): Disposable {
     return mockState.onDidChangeVisibleEditors.event(listener);
+  },
+  onDidChangeWindowState(listener: (state: { readonly focused: boolean }) => void): Disposable {
+    mockState.windowStateListeners.push(listener);
+    return new Disposable(() => {
+      const at = mockState.windowStateListeners.indexOf(listener);
+      if (at >= 0) {
+        mockState.windowStateListeners.splice(at, 1);
+      }
+    });
   },
   createOutputChannel(_name: string, _options?: unknown): MockLogOutputChannel {
     const lines: string[] = [];

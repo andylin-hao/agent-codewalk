@@ -8,7 +8,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{CodeWalkError, Result, model::BaselineManifest};
+use crate::{
+    CodeWalkError, Result,
+    model::{BaselineManifest, Walkthrough},
+};
 
 const HOME_ENVIRONMENT_VARIABLE: &str = "AGENT_CODEWALK_HOME";
 
@@ -165,6 +168,31 @@ impl Storage {
         Ok(path)
     }
 
+    pub(crate) fn read_session(
+        &self,
+        workspace_root: &Path,
+        session_id: &str,
+    ) -> Result<Walkthrough> {
+        validate_session_id(session_id)?;
+        let path = self
+            .workspace_dir(workspace_root)
+            .join("sessions")
+            .join(format!("{session_id}.json"));
+        if !path.is_file() {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "walkthrough session `{session_id}` was not found in this workspace"
+            )));
+        }
+        let walkthrough: Walkthrough = Self::read_json(&path)?;
+        let expected_fingerprint = Self::workspace_fingerprint(workspace_root);
+        if walkthrough.workspace_fingerprint != expected_fingerprint {
+            return Err(CodeWalkError::InvalidRequest(format!(
+                "walkthrough session `{session_id}` belongs to a different workspace"
+            )));
+        }
+        Ok(walkthrough)
+    }
+
     fn workspace_dir(&self, workspace_root: &Path) -> PathBuf {
         self.root
             .join("workspaces")
@@ -186,6 +214,22 @@ impl Storage {
         fs::write(&temporary, content).map_err(|error| CodeWalkError::io(&temporary, error))?;
         fs::rename(&temporary, path).map_err(|error| CodeWalkError::io(path, error))
     }
+}
+
+fn validate_session_id(session_id: &str) -> Result<()> {
+    if session_id.is_empty()
+        || session_id.len() > 100
+        || session_id.starts_with('.')
+        || session_id.contains("..")
+        || !session_id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+    {
+        return Err(CodeWalkError::InvalidRequest(format!(
+            "invalid walkthrough session id: {session_id}"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
