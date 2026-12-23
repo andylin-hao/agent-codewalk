@@ -608,4 +608,23 @@ describe("html", () => {
     expect(page).toContain("MESSAGES.stepCounter");
     expect(page).toContain("MESSAGES.staleNotice");
   });
+
+  it("prevents buttons and narrow sidebar rows from clipping or overflowing", () => {
+    const page = html();
+    // Respect [hidden] even on flex/grid containers and prevent horizontal page bleed.
+    expect(page).toContain("[hidden] { display: none !important; }");
+    expect(page).toContain("overflow-x: clip;");
+    // Top branch actions stack cleanly on narrow sidebars before expanding to one row.
+    expect(page).toContain("container-type: inline-size;");
+    expect(page).toContain(".branch-actions #explain-branch { grid-column: 1 / -1; }");
+    // Q&A textarea shrinks properly so the submit button is never pushed off-screen.
+    expect(page).toContain(".qa-input {\n      flex: 1 1 0; min-width: 0;");
+    expect(page).toContain(".qa-form button { flex: none; white-space: nowrap; }");
+    // Step header badges, update banner actions, and previews wrap instead of clipping buttons.
+    expect(page).toContain(".card-top { display: flex; flex-wrap: wrap;");
+    expect(page).toContain(".update-banner-actions { display: flex; flex-wrap: wrap; gap: 5px; flex: 1 1 auto;");
+    expect(page).toContain(".next-preview {\n      display: flex; flex-wrap: wrap;");
+    expect(page).toContain(".panel-tabs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);");
+    expect(page).toContain(".controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);");
+  });
 });

@@ -4,6 +4,20 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.10.3
+
+### Narrow-sidebar button layout and overflow fixes
+
+- Switch the top branch action buttons (`Explain current branch`, `Commits…`, `Base…`)
+  and CLI selectors (`Agent`, `Effort`) to container-width responsive grids so full button
+  and dropdown labels stay visible even in narrow VS Code sidebars.
+- Add `min-width: 0` on the Q&A `<textarea>` (`.qa-input`) and wrap step-card header
+  badges, update-banner actions, progress/cancel rows, chapter previews, and long inline
+  code/file citations so buttons (`Ask`, `Flag question`, `Merge update`, `Cancel`,
+  refresh, tabs, and pagination controls) are never clipped or pushed off-screen.
+- Add explicit `[hidden] { display: none !important; }`, `overflow-x: clip` on `body`, and
+  horizontal clamping for SVG diagram edge labels.
+
 ## 0.10.2
 
 ### Guided first-time local agent setup
