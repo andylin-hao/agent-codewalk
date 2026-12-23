@@ -2,7 +2,7 @@
   "name": "agent-codewalk",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "publisher": "agent-codewalk",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -503,6 +503,19 @@
             "%configuration.branchWalkthroughStyle.onboarding%"
           ],
           "description": "%configuration.branchWalkthroughStyle.description%"
+        },
+        "agentCodeWalk.proxy": {
+          "type": "string",
+          "default": "",
+          "description": "%configuration.proxy.description%"
+        },
+        "agentCodeWalk.cliEnv": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "%configuration.cliEnv.description%"
         }
       }
     }

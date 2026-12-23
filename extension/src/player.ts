@@ -6,6 +6,7 @@ import * as vscode from "vscode";
 
 import {
   agentDisplayName,
+  buildCliEnvironment,
   listInstalledLocalAgents,
   runBranchWalkthrough,
   runFollowUpQuestion,
@@ -115,6 +116,7 @@ export interface PlayerDependencies {
       readonly preferredAgent: PreferredAgent;
       readonly effort?: ReasoningEffort;
       readonly timeoutMs?: number;
+      readonly env?: NodeJS.ProcessEnv;
     },
     callbacks: {
       readonly signal: AbortSignal;
@@ -128,6 +130,7 @@ export interface PlayerDependencies {
       readonly preferredAgent: PreferredAgent;
       readonly effort?: ReasoningEffort;
       readonly timeoutMs?: number;
+      readonly env?: NodeJS.ProcessEnv;
     },
     callbacks: {
       readonly signal: AbortSignal;
@@ -141,6 +144,7 @@ export interface PlayerDependencies {
       readonly preferredAgent: PreferredAgent;
       readonly effort?: ReasoningEffort;
       readonly timeoutMs?: number;
+      readonly env?: NodeJS.ProcessEnv;
     },
     callbacks: {
       readonly signal: AbortSignal;
@@ -154,6 +158,7 @@ export interface PlayerDependencies {
       readonly preferredAgent: PreferredAgent;
       readonly effort?: ReasoningEffort;
       readonly timeoutMs?: number;
+      readonly env?: NodeJS.ProcessEnv;
     },
     callbacks: {
       readonly signal: AbortSignal;
@@ -770,6 +775,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
         readonly preferredAgent: PreferredAgent;
         readonly effort: ReasoningEffort;
         readonly timeoutMs: number;
+        readonly env: NodeJS.ProcessEnv;
       },
       callbacks: {
         readonly signal: AbortSignal;
@@ -781,6 +787,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const preferredAgent = configuredPreferredAgent();
     const effort = configuredReasoningEffort();
     const timeoutMs = configuredTimeoutMs();
+    const env = configuredCliEnvironment();
     await this.refresh();
     const beforeIds = new Set(this.sessions.map((session) => session.walkthrough.id));
     const controller = new AbortController();
@@ -799,7 +806,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
 
     try {
       await config.run(
-        { language: config.language, preferredAgent, effort, timeoutMs },
+        { language: config.language, preferredAgent, effort, timeoutMs, env },
         {
           signal: controller.signal,
           onAgentSelected: (agent) => {
@@ -949,6 +956,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
           preferredAgent: configuredPreferredAgent(),
           effort: configuredReasoningEffort(),
           timeoutMs: configuredTimeoutMs(),
+          env: configuredCliEnvironment(),
         },
         {
           signal: controller.signal,
@@ -1606,6 +1614,46 @@ function configuredBranchStyle(): BranchWalkthroughStyle {
     return value;
   }
   return "core";
+}
+
+function configuredCliEnvironment(): NodeJS.ProcessEnv {
+  const walkConfig = vscode.workspace.getConfiguration("agentCodeWalk");
+  const httpConfig = vscode.workspace.getConfiguration("http");
+  const configuredProxy = walkConfig.get<string>("proxy", "");
+  const configuredCliEnv = parseCliEnvSetting(walkConfig.get<unknown>("cliEnv", {}));
+  const editorProxy = httpConfig.get<string>("proxy", "");
+  const editorProxySupport = httpConfig.get<string>("proxySupport", "override");
+  const editorNoProxy = parseNoProxySetting(httpConfig.get<unknown>("noProxy", []));
+  return buildCliEnvironment({
+    configuredProxy,
+    configuredCliEnv,
+    editorProxy,
+    editorProxySupport,
+    editorNoProxy,
+  });
+}
+
+function parseCliEnvSetting(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const result: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof entry === "string") {
+      result[key] = entry;
+    }
+  }
+  return result;
+}
+
+function parseNoProxySetting(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((entry): entry is string => typeof entry === "string");
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    return value.split(",");
+  }
+  return [];
 }
 
 /** A 1-based inclusive run of lines in the document currently on screen. */

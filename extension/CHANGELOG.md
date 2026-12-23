@@ -4,6 +4,18 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.10.1
+
+### Proxy and custom environment variables for local agent CLIs
+
+- Automatically fall back to VS Code's built-in `http.proxy` and `http.noProxy` settings
+  when spawning local agent CLIs (`agy`, `claude`, `codex`, `opencode`) if no proxy
+  environment variables are inherited and `http.proxySupport` is not `"off"`.
+- Add `agentCodeWalk.proxy` (injects `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` and lowercase
+  variants) and `agentCodeWalk.cliEnv` (highest-precedence per-key overrides such as
+  `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`) for both walkthrough generation and
+  follow-up Q&A.
+
 ## 0.10.0
 
 ### Standalone new-commit walkthroughs and plain-language readability overhaul

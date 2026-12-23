@@ -209,7 +209,9 @@ Agent CodeWalk 采用本地优先（local-first）设计：
 | `agentCodeWalk.timeoutSeconds` | `0` | 本机 CLI 无输出超时秒数（`0` 表示不限时，深度思考不会超时；可随时点取消） |
 | `agentCodeWalk.language` | `auto` | 侧边栏界面与分支讲解/追问使用的语言（`auto` 跟随编辑器、`zh-CN` 简体中文、`en` 英文），也可在侧边栏右上角随时切换 |
 | `agentCodeWalk.branchWalkthroughStyle` | `core` | 分支讲解默认视角：`core`（核心脉络）、`review`（深度 Review）或 `onboarding`（新人导读） |
-| `agentCodeWalk.initialDepth` | `1` | 第一次打开时，流程图默认展开的层数 |
+| `agentCodeWalk.proxy` | `""` | 可选代理地址（如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:7891`），拉起本机 Agent CLI 时自动注入 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`；留空时继承进程环境变量，未设置时自动兜底读取编辑器的 `http.proxy` / `http.noProxy` |
+| `agentCodeWalk.cliEnv` | `{}` | 拉起本机 Agent CLI 时额外注入的环境变量映射（如 `HTTPS_PROXY`、`NO_PROXY`、`SSL_CERT_FILE`），优先级最高 |
+| `agentCodeWalk.initialDepth` | `2` | 第一次打开时，流程图默认展开的层数 |
 | `agentCodeWalk.notifyOnPublish` | `true` | 收到新的代码走读时是否显示通知 |
 | `agentCodeWalk.refreshInterval` | `4000` | 文件监听不可用时的轮询间隔，单位为毫秒 |
 | `agentCodeWalk.storagePath` | 当前平台的数据目录 | 自定义会话、本地追问记录与配套程序的保存位置 |

@@ -60,5 +60,7 @@
   "configuration.branchWalkthroughStyle.description": "Default narrative style when explaining a branch diff.",
   "configuration.branchWalkthroughStyle.core": "Core narrative (default): overall architecture first, then the key changed code blocks.",
   "configuration.branchWalkthroughStyle.review": "Deep review: emphasize invariants, edge cases, failure handling, and behavioral risks.",
-  "configuration.branchWalkthroughStyle.onboarding": "Onboarding: include extra unchanged caller and contract context blocks."
+  "configuration.branchWalkthroughStyle.onboarding": "Onboarding: include extra unchanged caller and contract context blocks.",
+  "configuration.proxy.description": "Optional proxy URL (for example http://127.0.0.1:7890 or socks5://127.0.0.1:7891) injected as HTTP_PROXY/HTTPS_PROXY/ALL_PROXY when spawning local agent CLIs (Antigravity, Claude Code, Codex, OpenCode). Leave empty to inherit process environment variables or fall back to the editor's http.proxy setting.",
+  "configuration.cliEnv.description": "Additional environment variables injected when spawning local agent CLIs (for example HTTPS_PROXY, NO_PROXY, ALL_PROXY, or SSL_CERT_FILE). Entries here take precedence over agentCodeWalk.proxy, http.proxy, and inherited process variables."
 }

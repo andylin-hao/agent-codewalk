@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   agentDisplayName,
   buildBranchWalkthroughPrompt,
+  buildCliEnvironment,
   buildCliInvocation,
   buildQuestionPrompt,
   buildTopicExplanationPrompt,
@@ -730,5 +731,76 @@ describe("buildUpdateWalkthroughPrompt and runUpdateWalkthrough", () => {
     expect(result.agent).toBe("antigravity");
     expect(captured?.command).toBe("agy");
     expect(captured?.args.join(" ")).toContain("wt-base");
+  });
+});
+
+describe("buildCliEnvironment", () => {
+  it("falls back to editor http.proxy and http.noProxy only when no proxy env var is inherited", () => {
+    const inherited = buildCliEnvironment({
+      baseEnv: { PATH: "/usr/bin", HTTPS_PROXY: "http://env-proxy:8080", NO_PROXY: "internal" },
+      editorProxy: "http://editor-proxy:7890",
+      editorNoProxy: ["localhost", "127.0.0.1"],
+    });
+    expect(inherited.HTTPS_PROXY).toBe("http://env-proxy:8080");
+    expect(inherited.HTTP_PROXY).toBeUndefined();
+    expect(inherited.NO_PROXY).toBe("internal");
+
+    const fromEditor = buildCliEnvironment({
+      baseEnv: { PATH: "/usr/bin" },
+      editorProxy: "http://editor-proxy:7890",
+      editorNoProxy: ["localhost", " 127.0.0.1 ", ""],
+    });
+    expect(fromEditor.HTTP_PROXY).toBe("http://editor-proxy:7890");
+    expect(fromEditor.http_proxy).toBe("http://editor-proxy:7890");
+    expect(fromEditor.HTTPS_PROXY).toBe("http://editor-proxy:7890");
+    expect(fromEditor.https_proxy).toBe("http://editor-proxy:7890");
+    expect(fromEditor.ALL_PROXY).toBeUndefined();
+    expect(fromEditor.NO_PROXY).toBe("localhost,127.0.0.1");
+    expect(fromEditor.no_proxy).toBe("localhost,127.0.0.1");
+
+    const fromSocksEditor = buildCliEnvironment({
+      baseEnv: { PATH: "/usr/bin" },
+      editorProxy: "socks5://127.0.0.1:7891",
+    });
+    expect(fromSocksEditor.ALL_PROXY).toBe("socks5://127.0.0.1:7891");
+    expect(fromSocksEditor.all_proxy).toBe("socks5://127.0.0.1:7891");
+
+    const disabledEditor = buildCliEnvironment({
+      baseEnv: { PATH: "/usr/bin" },
+      editorProxy: "http://editor-proxy:7890",
+      editorProxySupport: "off",
+      editorNoProxy: ["localhost"],
+    });
+    expect(disabledEditor.HTTPS_PROXY).toBeUndefined();
+    expect(disabledEditor.NO_PROXY).toBeUndefined();
+  });
+
+  it("applies explicit agentCodeWalk.proxy and agentCodeWalk.cliEnv with strict precedence", async () => {
+    const env = buildCliEnvironment({
+      baseEnv: { PATH: "/usr/bin", HTTPS_PROXY: "http://old:1" },
+      configuredProxy: "http://127.0.0.1:7890",
+      configuredCliEnv: {
+        HTTPS_PROXY: "http://custom-https:9999",
+        NO_PROXY: "localhost,.corp.local",
+        "": "ignored",
+        "BAD=NAME": "ignored",
+      },
+    });
+    expect(env.HTTP_PROXY).toBe("http://127.0.0.1:7890");
+    expect(env.ALL_PROXY).toBe("http://127.0.0.1:7890");
+    expect(env.HTTPS_PROXY).toBe("http://custom-https:9999");
+    expect(env.NO_PROXY).toBe("localhost,.corp.local");
+    expect(env["BAD=NAME"]).toBeUndefined();
+
+    // Verify defaultCliExecutor forwards custom env into the child process.
+    const execResult = await defaultCliExecutor({
+      command: process.execPath,
+      args: ["-e", "process.stdout.write(process.env.CODEWALK_TEST_PROXY || '')"],
+      cwd: os.tmpdir(),
+      env: { ...process.env, CODEWALK_TEST_PROXY: "http://127.0.0.1:7890" },
+      timeoutMs: 5_000,
+    });
+    expect(execResult.exitCode).toBe(0);
+    expect(execResult.stdout).toBe("http://127.0.0.1:7890");
   });
 });

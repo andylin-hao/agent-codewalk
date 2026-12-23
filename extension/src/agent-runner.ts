@@ -38,10 +38,20 @@ export interface CliExecutionInput {
   readonly command: string;
   readonly args: readonly string[];
   readonly cwd: string;
+  readonly env?: NodeJS.ProcessEnv;
   readonly stdinText?: string;
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
   readonly onOutput?: (chunk: string) => void;
+}
+
+export interface CliEnvironmentOptions {
+  readonly baseEnv?: NodeJS.ProcessEnv;
+  readonly configuredProxy?: string;
+  readonly configuredCliEnv?: Readonly<Record<string, string>>;
+  readonly editorProxy?: string;
+  readonly editorProxySupport?: string;
+  readonly editorNoProxy?: readonly string[];
 }
 
 export interface CliExecutionResult {
@@ -590,11 +600,91 @@ export function buildQuestionPrompt(options: QuestionPromptOptions): string {
   return sections.join("\n");
 }
 
+const PROXY_ENV_KEYS = [
+  "HTTP_PROXY",
+  "http_proxy",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+] as const;
+
+/**
+ * Builds the child-process environment for local agent CLIs (`agy`, `claude`, `codex`,
+ * `opencode`) with transparent proxy precedence:
+ * 1. Inherited `process.env`
+ * 2. Fallback from VS Code's `http.proxy` / `http.noProxy` only when no proxy env var is
+ *    already set and `http.proxySupport !== "off"`
+ * 3. Explicit `agentCodeWalk.proxy`
+ * 4. Explicit per-key overrides from `agentCodeWalk.cliEnv`
+ */
+export function buildCliEnvironment(options: CliEnvironmentOptions = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...(options.baseEnv ?? process.env) };
+
+  const hasInheritedProxy = PROXY_ENV_KEYS.some((key) => {
+    const value = env[key];
+    return typeof value === "string" && value.trim().length > 0;
+  });
+
+  const editorProxy = options.editorProxy?.trim() ?? "";
+  if (!hasInheritedProxy && options.editorProxySupport !== "off" && editorProxy.length > 0) {
+    applyProxyVariables(env, editorProxy, /^socks/iu.test(editorProxy));
+  }
+
+  const hasInheritedNoProxy =
+    (typeof env.NO_PROXY === "string" && env.NO_PROXY.trim().length > 0) ||
+    (typeof env.no_proxy === "string" && env.no_proxy.trim().length > 0);
+  const noProxyEntries = (options.editorNoProxy ?? [])
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (!hasInheritedNoProxy && options.editorProxySupport !== "off" && noProxyEntries.length > 0) {
+    const joined = noProxyEntries.join(",");
+    env.NO_PROXY = joined;
+    env.no_proxy = joined;
+  }
+
+  const explicitProxy = options.configuredProxy?.trim() ?? "";
+  if (explicitProxy.length > 0) {
+    applyProxyVariables(env, explicitProxy, true);
+  }
+
+  if (options.configuredCliEnv !== undefined) {
+    for (const [rawKey, value] of Object.entries(options.configuredCliEnv)) {
+      const key = rawKey.trim();
+      if (isValidEnvVarName(key)) {
+        env[key] = value;
+      }
+    }
+  }
+
+  return env;
+}
+
+function applyProxyVariables(
+  env: NodeJS.ProcessEnv,
+  proxyUrl: string,
+  includeAllProxy: boolean,
+): void {
+  env.HTTP_PROXY = proxyUrl;
+  env.http_proxy = proxyUrl;
+  env.HTTPS_PROXY = proxyUrl;
+  env.https_proxy = proxyUrl;
+  if (includeAllProxy) {
+    env.ALL_PROXY = proxyUrl;
+    env.all_proxy = proxyUrl;
+  }
+}
+
+function isValidEnvVarName(name: string): boolean {
+  return name.length > 0 && !name.includes("=") && !name.includes("\u0000");
+}
+
 interface WalkthroughRunOptions {
   readonly language: string;
   readonly preferredAgent: PreferredAgent;
   readonly effort?: ReasoningEffort;
   readonly timeoutMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 interface WalkthroughRunDeps {
@@ -624,6 +714,7 @@ async function runWalkthroughWithAgent(
     language: options.language,
     effort: options.effort ?? "default",
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MILLISECONDS,
+    ...(options.env === undefined ? {} : { env: options.env }),
     ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     ...(deps.onOutput === undefined ? {} : { onOutput: deps.onOutput }),
     ...(deps.onProgress === undefined ? {} : { onProgress: deps.onProgress }),
@@ -679,6 +770,7 @@ export async function runFollowUpQuestion(
     readonly preferredAgent: PreferredAgent;
     readonly effort?: ReasoningEffort;
     readonly timeoutMs?: number;
+    readonly env?: NodeJS.ProcessEnv;
   },
   deps: {
     readonly checkExists?: ExecutableChecker;
@@ -699,6 +791,7 @@ export async function runFollowUpQuestion(
     language: options.language,
     effort: options.effort ?? "default",
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MILLISECONDS,
+    ...(options.env === undefined ? {} : { env: options.env }),
     ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     ...(deps.onOutput === undefined ? {} : { onOutput: deps.onOutput }),
     ...(deps.onProgress === undefined ? {} : { onProgress: deps.onProgress }),
@@ -715,6 +808,7 @@ async function executeWithAgent(
     readonly language: string;
     readonly effort: ReasoningEffort;
     readonly timeoutMs: number;
+    readonly env?: NodeJS.ProcessEnv;
     readonly signal?: AbortSignal;
     readonly onOutput?: (chunk: string) => void;
     readonly onProgress?: (update: AgentProgressUpdate) => void;
@@ -743,6 +837,7 @@ async function executeWithAgent(
       command: invocation.command,
       args: invocation.args,
       cwd: workspaceRoot,
+      ...(options.env === undefined ? {} : { env: options.env }),
       ...(invocation.stdinText === undefined ? {} : { stdinText: invocation.stdinText }),
       timeoutMs: options.timeoutMs,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -1112,6 +1207,7 @@ export function defaultCliExecutor(input: CliExecutionInput): Promise<CliExecuti
     }
     const child = spawn(input.command, [...input.args], {
       cwd: input.cwd,
+      ...(input.env === undefined ? {} : { env: input.env }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";

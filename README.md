@@ -298,7 +298,9 @@ restart an active session to change how it behaves.
 | `agentCodeWalk.timeoutSeconds` | `0` | Optional inactivity timeout in seconds (`0` disables timeouts so deep thinking never times out; cancel anytime from the sidebar) |
 | `agentCodeWalk.language` | `auto` | Display and walkthrough generation language (`auto` follows the editor locale, `zh-CN` for Simplified Chinese, `en` for English); also switchable directly in the sidebar |
 | `agentCodeWalk.branchWalkthroughStyle` | `core` | Default branch narrative style: `core`, `review`, or `onboarding` |
-| `agentCodeWalk.initialDepth` | `1` | Number of nested levels expanded when a walkthrough opens |
+| `agentCodeWalk.proxy` | `""` | Optional proxy URL (e.g. `http://127.0.0.1:7890` or `socks5://127.0.0.1:7891`) injected into local agent CLIs (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`). When empty, inherits process env or falls back to the editor's `http.proxy` / `http.noProxy` |
+| `agentCodeWalk.cliEnv` | `{}` | Extra environment variables injected when spawning local agent CLIs (e.g. `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`); takes highest precedence |
+| `agentCodeWalk.initialDepth` | `2` | Number of nested levels expanded when a walkthrough opens |
 | `agentCodeWalk.notifyOnPublish` | `true` | Show a notification when a new walkthrough arrives |
 | `agentCodeWalk.refreshInterval` | `4000` | Fallback polling interval in milliseconds when file watching is unavailable |
 | `agentCodeWalk.storagePath` | Platform data directory | Override where local sessions and the installed companion are stored |

@@ -1447,6 +1447,69 @@ describe("WalkthroughPlayer", () => {
     expect(commitsPlayer.getState().activeSessionId).toBe("commits-standalone");
     commitsPlayer.dispose();
   });
+
+  it("injects configured proxy and cliEnv into local agent runs and Q&A", async () => {
+    mockState.configuration.set("agentCodeWalk.proxy", "http://127.0.0.1:7890");
+    mockState.configuration.set("agentCodeWalk.cliEnv", {
+      NO_PROXY: "localhost,127.0.0.1",
+      SSL_CERT_FILE: "/etc/ssl/custom.pem",
+      IGNORED_NUM: 123,
+    });
+    mockState.configuration.set("http.noProxy", "ignored-when-overridden");
+
+    const seenEnvs: (NodeJS.ProcessEnv | undefined)[] = [];
+    const envPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectBranch: () =>
+          Promise.resolve({
+            isGitRepo: true,
+            branch: "feat/proxy",
+            defaultBaseRef: "main",
+            baseCandidates: ["main"],
+            dirtyFileCount: 0,
+          }),
+        runBranch: async (_root, options) => {
+          seenEnvs.push(options.env);
+          const created = buildWalkthrough(
+            workspace.workspaceRoot,
+            [
+              buildStep({
+                id: "s1",
+                path: "src/lib.rs",
+                startLine: 1,
+                endLine: 3,
+                text: "pub fn ready() -> bool {\n    true\n}",
+              }),
+            ],
+            { id: "env-session", kind: "branch" },
+          );
+          await writeSession(workspace.dataDirectory, workspace.workspaceRoot, created);
+          return { agent: "antigravity", text: "Published." };
+        },
+        runQuestion: (_root, options) => {
+          seenEnvs.push(options.env);
+          return Promise.resolve({ agent: "antigravity", text: "Answer." });
+        },
+      },
+    );
+
+    await envPlayer.explainCurrentBranch();
+    await envPlayer.askQuestion("s1", "Does proxy apply?");
+    expect(seenEnvs).toHaveLength(2);
+    for (const env of seenEnvs) {
+      expect(env?.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+      expect(env?.ALL_PROXY).toBe("http://127.0.0.1:7890");
+      expect(env?.NO_PROXY).toBe("localhost,127.0.0.1");
+      expect(env?.SSL_CERT_FILE).toBe("/etc/ssl/custom.pem");
+      expect(env?.IGNORED_NUM).toBeUndefined();
+    }
+    envPlayer.dispose();
+  });
 });
 
 describe("groupByFile", () => {
