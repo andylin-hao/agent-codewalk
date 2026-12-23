@@ -29,7 +29,7 @@ import {
 } from "./git.js";
 import { EMPTY_GRAPH, buildGraph } from "./graph.js";
 import { messagesFor, parseLanguagePreference, resolveLanguage } from "./i18n.js";
-import { VERSION } from "./installer.js";
+import { UNKNOWN_SETUP_STATUS, VERSION, inspectSetupStatus } from "./installer.js";
 import { staleCompanion } from "./staleness.js";
 import { SessionStore, candidateRoots, type StoredWalkthrough } from "./storage.js";
 import {
@@ -63,6 +63,7 @@ import type {
   ReasoningEffort,
   RecentCommit,
   SessionSummary,
+  SetupStatus,
   StepBreadcrumb,
   StepGraph,
   StepGroup,
@@ -110,6 +111,8 @@ export interface PlayerDependencies {
   ) => Promise<WalkthroughUpdateAvailability | undefined>;
   readonly listCommits?: (workspaceRoot: string, limit?: number) => Promise<readonly RecentCommit[]>;
   readonly listAgents?: () => Promise<readonly LocalCliAgent[]>;
+  readonly inspectSetup?: () => Promise<SetupStatus>;
+  readonly runSetup?: () => Promise<boolean>;
   readonly runBranch?: (
     workspaceRoot: string,
     options: Omit<BranchPromptOptions, "agent"> & {
@@ -190,6 +193,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
   private branchInfo: BranchInfo = EMPTY_BRANCH_INFO;
   private updateAvailable: WalkthroughUpdateAvailability | undefined;
   private availableAgents: readonly LocalCliAgent[] = [];
+  private setupStatus: SetupStatus = UNKNOWN_SETUP_STATUS;
   private generation: GenerationStatus = { running: false };
   private generationController: AbortController | undefined;
   private ask: AskStatus = { running: false };
@@ -225,6 +229,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.watcher = this.store.watch(() => void this.refresh());
     void this.refreshBranchInfo();
     void this.refreshAvailableAgents();
+    void this.refreshSetupStatus();
     // Emit once after the first load even when nothing was published, so that the
     // status bar and the `hasSession` context key start from a known state.
     void this.refresh().then(() => {
@@ -264,6 +269,18 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.availableAgents = await list();
     this.emit();
     return this.availableAgents;
+  }
+
+  /** Refreshes whether local agent integrations have been configured via setup. */
+  public async refreshSetupStatus(): Promise<SetupStatus> {
+    const inspect = this.deps.inspectSetup ?? (() => inspectSetupStatus());
+    try {
+      this.setupStatus = await inspect();
+    } catch {
+      this.setupStatus = UNKNOWN_SETUP_STATUS;
+    }
+    this.emit();
+    return this.setupStatus;
   }
 
   /** Persists the user's preferred local agent CLI and updates the sidebar immediately. */
@@ -788,6 +805,9 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const effort = configuredReasoningEffort();
     const timeoutMs = configuredTimeoutMs();
     const env = configuredCliEnvironment();
+    if (!(await this.ensureSetupBeforeGeneration(config.language, preferredAgent))) {
+      return;
+    }
     await this.refresh();
     const beforeIds = new Set(this.sessions.map((session) => session.walkthrough.id));
     const controller = new AbortController();
@@ -1157,6 +1177,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
         id,
         label: agentDisplayName(id),
       })),
+      setupStatus: this.setupStatus,
       generation: this.generation,
       ask: this.ask,
       threads: this.threads.targets,
@@ -1180,6 +1201,57 @@ export class WalkthroughPlayer implements vscode.Disposable {
     this.clearDecorations();
     this.stateEmitter.dispose();
     this.publishEmitter.dispose();
+  }
+
+  private async ensureSetupBeforeGeneration(
+    language: string,
+    preferredAgent: PreferredAgent,
+  ): Promise<boolean> {
+    if (this.deps.runSetup === undefined) {
+      return true;
+    }
+    const status = await this.refreshSetupStatus();
+    if (this.availableAgents.length === 0) {
+      await this.refreshAvailableAgents();
+    }
+    const targetAgent = preferredAgent === "auto" ? this.availableAgents[0] : preferredAgent;
+    const unconfiguredAgent =
+      status.installed &&
+      targetAgent !== undefined &&
+      status.unconfiguredAgents.includes(targetAgent)
+        ? targetAgent
+        : undefined;
+    if (status.installed && unconfiguredAgent === undefined) {
+      return true;
+    }
+
+    const chinese = language.toLowerCase().startsWith("zh");
+    const setupButton = chinese ? "立即配置并继续" : "Set up & Continue";
+    const skipButton = chinese ? "已手动配置，直接运行" : "Run anyway (manual setup)";
+    const prompt =
+      unconfiguredAgent === undefined
+        ? chinese
+          ? "首次使用前需完成一次本地 Agent 集成配置（仅需一次，以后插件升级会自动同步）。现在配置并继续生成讲解吗？"
+          : "Agent CodeWalk needs one-time local agent integration setup before your agent can publish walkthroughs. Set up now and continue?"
+        : chinese
+          ? `当前选择的 ${agentDisplayName(unconfiguredAgent)} 尚未接入 Agent CodeWalk，现在为其补充配置并继续吗？`
+          : `${agentDisplayName(unconfiguredAgent)} is not configured for Agent CodeWalk yet. Set it up now and continue?`;
+
+    const choice = await vscode.window.showInformationMessage(
+      prompt,
+      { modal: true },
+      setupButton,
+      skipButton,
+    );
+    if (choice === skipButton) {
+      return true;
+    }
+    if (choice !== setupButton) {
+      return false;
+    }
+    const completed = await this.deps.runSetup();
+    await this.refreshSetupStatus();
+    return completed;
   }
 
   private async loadOrMigrateThreads(session: StoredWalkthrough): Promise<WalkthroughThreads> {

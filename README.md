@@ -117,10 +117,10 @@ Installing the editor extension is only the first half. The one-time setup comma
 the bundled local MCP companion and portable skill to the agents already installed on
 your machine.
 
-1. Open the Command Palette and run **Agent CodeWalk: Setup Agent Integrations**.
+1. On first launch, click **Set up now** in the welcome notification, click the **Step 1** setup card at the top of the Agent CodeWalk sidebar, or run **Agent CodeWalk: Setup Agent Integrations** from the Command Palette. (If you click **Explain current branch** or another explain action before running setup, the extension will also prompt you to set up and continue.)
 2. Review the confirmation. It names the companion destination and every user-level
    configuration, skill, or lifecycle-hook file that may change.
-3. Choose **Install**. Each updated configuration is backed up, and a failed agent setup
+3. Choose **Install** (or **安装配置** in Simplified Chinese). Each updated configuration is backed up, and a failed agent setup
    is rolled back without undoing successful integrations for other agents.
 4. Restart any running Codex, Claude Code, OpenCode, or Antigravity session. An existing session keeps
    the companion process it started with and cannot see a newly installed version.

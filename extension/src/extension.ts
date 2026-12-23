@@ -2,11 +2,12 @@ import path from "node:path";
 
 import * as vscode from "vscode";
 
+import { agentDisplayName } from "./agent-runner.js";
 import { StepCodeLensProvider } from "./codelens.js";
 import { StepDiffProvider } from "./diff.js";
 import { isSafeGitRef } from "./git.js";
 import { format, messagesFor } from "./i18n.js";
-import { IntegrationInstaller, VERSION } from "./installer.js";
+import { type AutoUpgradeStatus, IntegrationInstaller, VERSION } from "./installer.js";
 import { WalkthroughPlayer, effectiveLanguage } from "./player.js";
 import { SessionStore } from "./storage.js";
 import { OVERVIEW_TARGET_ID } from "./threads.js";
@@ -19,25 +20,38 @@ const VIEW_FOCUS_COMMANDS = [
   "agentCodeWalk.walkthroughPrimary.focus",
 ] as const;
 
+export const SETUP_PROMPT_DISMISSED_KEY = "agentCodeWalk.setupPromptDismissed";
+
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel("Agent CodeWalk", { log: true });
   const decorations = createDecorations();
   const contextDecoration = createContextDecoration();
   const diffs = new StepDiffProvider();
   const store = new SessionStore(output);
-  const player = new WalkthroughPlayer(store, decorations, contextDecoration, diffs, output);
+  const installer = new IntegrationInstaller(context, output);
+  const player = new WalkthroughPlayer(store, decorations, contextDecoration, diffs, output, {
+    inspectSetup: () => installer.status(),
+    runSetup: async () => {
+      const installed = await installer.setup();
+      await player.refreshSetupStatus();
+      return installed;
+    },
+  });
   const provider = new WalkthroughViewProvider(context.extensionUri, player);
   const lenses = new StepCodeLensProvider(player);
-  const installer = new IntegrationInstaller(context, output);
   const status = createStatusBarItem();
 
   void writeCompanionTrigger(output, configuredTrigger());
-  void installer.autoUpgradeIfInstalled();
+  void installer.autoUpgradeIfInstalled().then(async (upgradeStatus) => {
+    await player.refreshSetupStatus();
+    await promptFirstTimeSetup(context, installer, player, output, upgradeStatus);
+  });
 
   context.subscriptions.push(
     vscode.window.onDidChangeWindowState((windowState) => {
       if (windowState.focused) {
         void player.refreshBranchInfo();
+        void player.refreshSetupStatus();
       }
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
@@ -145,15 +159,73 @@ export function activate(context: vscode.ExtensionContext): void {
         await player.deleteActive();
       }
     }),
-    command("agentCodeWalk.setup", () => installer.setup()),
+    command("agentCodeWalk.setup", async () => {
+      await installer.setup();
+      await player.refreshSetupStatus();
+    }),
     command("agentCodeWalk.diagnose", async () => {
       output.info(`Extension and companion version: ${VERSION}.`);
       output.info(`Loaded ${String(player.getState().sessions.length)} walkthrough session(s).`);
       await installer.diagnose();
     }),
-    command("agentCodeWalk.uninstall", () => installer.uninstall()),
+    command("agentCodeWalk.uninstall", async () => {
+      await installer.uninstall();
+      await player.refreshSetupStatus();
+    }),
   );
   player.start();
+}
+
+/**
+ * Prompts a first-time user once on startup when local agent integrations have never been
+ * configured yet, without nagging once dismissed or already installed.
+ */
+export async function promptFirstTimeSetup(
+  context: { readonly globalState?: Pick<vscode.Memento, "get" | "update"> },
+  installer: Pick<IntegrationInstaller, "status" | "setup">,
+  player: Pick<WalkthroughPlayer, "refreshSetupStatus">,
+  output: vscode.LogOutputChannel,
+  upgradeStatus: AutoUpgradeStatus,
+): Promise<void> {
+  if (upgradeStatus !== "not-installed" || context.globalState === undefined) {
+    return;
+  }
+  if (context.globalState.get<boolean>(SETUP_PROMPT_DISMISSED_KEY, false)) {
+    return;
+  }
+  const setupStatus = await installer.status();
+  if (setupStatus.installed) {
+    return;
+  }
+  const chinese = effectiveLanguage().toLowerCase().startsWith("zh");
+  const detectedNames = setupStatus.unconfiguredAgents.map(agentDisplayName);
+  const detectedLabel = detectedNames.join(chinese ? "、" : ", ");
+  const message =
+    detectedNames.length > 0
+      ? chinese
+        ? `欢迎使用 Agent CodeWalk！首次使用需完成一次本地接入配置（已检测到：${detectedLabel}），配置后即可一键生成代码讲解。`
+        : `Welcome to Agent CodeWalk! Run one-time local setup to connect your agent (detected: ${detectedLabel}) and start generating walkthroughs.`
+      : chinese
+        ? "欢迎使用 Agent CodeWalk！首次使用需完成一次本地 Agent 集成配置，让本机 Agent 加载 MCP 工具。"
+        : "Welcome to Agent CodeWalk! Run one-time local setup so your local agent loads the Agent CodeWalk MCP server.";
+  const setupAction = chinese ? "立即配置" : "Set up now";
+  const openAction = chinese ? "打开侧边栏" : "Open sidebar";
+  const dismissAction = chinese ? "不再提示" : "Don't ask again";
+  const choice = await vscode.window.showInformationMessage(
+    message,
+    setupAction,
+    openAction,
+    dismissAction,
+  );
+  if (choice === setupAction) {
+    await installer.setup();
+    await player.refreshSetupStatus();
+    await reveal(output, VIEW_FOCUS_COMMANDS);
+  } else if (choice === openAction) {
+    await reveal(output, VIEW_FOCUS_COMMANDS);
+  } else if (choice === dismissAction) {
+    await context.globalState.update(SETUP_PROMPT_DISMISSED_KEY, true);
+  }
 }
 
 interface BasePick extends vscode.QuickPickItem {

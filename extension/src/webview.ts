@@ -122,6 +122,7 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
         await this.player.refresh();
         await this.player.refreshBranchInfo();
         await this.player.refreshAvailableAgents();
+        await this.player.refreshSetupStatus();
         break;
       case "select":
         await this.player.select(message.sessionId);
@@ -363,6 +364,15 @@ export function html(messages: Messages = messagesFor("en")): string {
   <style nonce="${nonce}">${styles()}</style>
 </head>
 <body>
+  <section id="setup-banner" class="setup-banner" hidden aria-labelledby="setup-banner-title">
+    <div class="setup-banner-head">
+      <span id="setup-banner-tag" class="setup-banner-tag"></span>
+      <h2 id="setup-banner-title" class="setup-banner-title"></h2>
+    </div>
+    <p id="setup-banner-body" class="setup-banner-body muted"></p>
+    <button id="setup-banner-action" class="primary full-btn" type="button">${escapeHtml(messages.setupBannerAction)}</button>
+  </section>
+
   <section id="branch-bar" class="branch-bar" aria-label="${escapeHtml(messages.explainBranch)}">
     <div class="branch-meta">
       <span id="branch-pill" class="branch-pill muted"></span>
@@ -631,6 +641,26 @@ function styles(): string {
     button.icon { padding: 2px 7px; line-height: 1.4; }
     button.mini-btn { font-size: .74em; padding: 2px 7px; }
     button.mini-btn.flagged { color: var(--vscode-editorWarning-foreground); border-color: var(--vscode-editorWarning-foreground); }
+
+    .setup-banner {
+      border: 1px solid var(--vscode-textLink-foreground);
+      border-left-width: 3px;
+      border-radius: 6px;
+      padding: 9px 10px;
+      margin-bottom: 10px;
+      background: var(--vscode-editorWidget-background, rgba(128, 128, 128, .1));
+    }
+    .setup-banner.partial { border-color: var(--vscode-editorWarning-foreground); }
+    .setup-banner-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 5px; }
+    .setup-banner-tag {
+      flex: none; font-size: .7em; font-weight: 600; padding: 1px 7px; border-radius: 10px;
+      color: var(--vscode-button-foreground); background: var(--vscode-button-background);
+    }
+    .setup-banner.partial .setup-banner-tag {
+      color: var(--vscode-editorWarning-foreground); background: transparent; border: 1px solid currentColor;
+    }
+    .setup-banner-title { font-size: .92em; margin: 0; font-weight: 600; }
+    .setup-banner-body { font-size: .82em; margin: 0 0 8px; line-height: 1.45; }
 
     .branch-bar {
       border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
@@ -1264,6 +1294,7 @@ function script(): string {
     byId('refresh').addEventListener('click', () => send('refresh'));
     byId('setup').addEventListener('click', () => send('setup'));
     byId('setup-primary').addEventListener('click', () => send('setup'));
+    byId('setup-banner-action').addEventListener('click', () => send('setup'));
     byId('delete').addEventListener('click', () => send('delete'));
     byId('copy-summary').addEventListener('click', () => send('copySummary'));
     byId('diff').addEventListener('click', () => send('showDiff'));
@@ -1402,6 +1433,7 @@ function script(): string {
     }
 
     function render() {
+      renderSetupBanner();
       renderBranchBar();
       const hasSession = Boolean(state.activeSessionId && state.stepCount > 0);
       byId('empty').hidden = hasSession;
@@ -1448,6 +1480,63 @@ function script(): string {
         renderStepPanel();
       }
       renderNotices();
+    }
+
+    function renderSetupBanner() {
+      const banner = byId('setup-banner');
+      const status = state.setupStatus;
+      const explainBtn = byId('explain-branch');
+      const emptySetupBtn = byId('setup-primary');
+      if (!status) {
+        banner.hidden = true;
+        explainBtn.className = 'primary';
+        if (emptySetupBtn) emptySetupBtn.hidden = false;
+        return;
+      }
+
+      const available = state.availableAgents || [];
+      const preferred = state.preferredAgent || 'auto';
+      const selectedId = preferred === 'auto' ? (available[0] && available[0].id) : preferred;
+      const unconfigured = status.unconfiguredAgents || [];
+      const selectedUnconfigured = Boolean(
+        status.installed && selectedId && unconfigured.indexOf(selectedId) >= 0
+      );
+
+      if (!status.installed) {
+        banner.hidden = false;
+        banner.className = 'setup-banner';
+        text('setup-banner-tag', MESSAGES.setupBannerStepTag);
+        text('setup-banner-title', MESSAGES.setupBannerTitle);
+        const names = (unconfigured.length > 0 ? unconfigured : available.map((a) => a.id))
+          .map((id) => agentLabel(id));
+        text(
+          'setup-banner-body',
+          names.length > 0
+            ? format(MESSAGES.setupBannerDetected, names.join(', '))
+            : MESSAGES.setupBannerNoAgents
+        );
+        text('setup-banner-action', MESSAGES.setupBannerAction);
+        explainBtn.className = '';
+        if (emptySetupBtn) emptySetupBtn.hidden = true;
+        return;
+      }
+
+      if (selectedUnconfigured) {
+        const label = agentLabel(selectedId);
+        banner.hidden = false;
+        banner.className = 'setup-banner partial';
+        text('setup-banner-tag', MESSAGES.setupAgentNeedsTag);
+        text('setup-banner-title', format(MESSAGES.setupAgentNeedsTitle, label));
+        text('setup-banner-body', format(MESSAGES.setupAgentNeedsBody, label));
+        text('setup-banner-action', format(MESSAGES.setupAgentNeedsAction, label));
+        explainBtn.className = 'primary';
+        if (emptySetupBtn) emptySetupBtn.hidden = false;
+        return;
+      }
+
+      banner.hidden = true;
+      explainBtn.className = 'primary';
+      if (emptySetupBtn) emptySetupBtn.hidden = false;
     }
 
     function renderBranchBar() {

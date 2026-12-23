@@ -88,9 +88,9 @@ VSIX 适合离线安装或固定版本，但不会走扩展市场的常规自动
 
 编辑器扩展负责展示走读内容。要让 Codex、Claude Code、OpenCode 或 Antigravity 在任务结束后自动发布讲解，还需要完成一次本地接入：
 
-1. 打开命令面板，运行 **Agent CodeWalk: Setup Agent Integrations**。
+1. 首次启动扩展时，直接点击欢迎提示中的 **立即配置**，或点击 Agent CodeWalk 侧边栏顶部的 **第 1 步 · 首次配置** 引导卡片，也可在命令面板运行 **Agent CodeWalk: Setup Agent Integrations**。（如果还没配置就直接点击了**讲解当前分支**等按钮，扩展也会弹出引导提示，支持**立即配置并继续**。）
 2. 先查看确认窗口。这里会列出配套程序的安装位置，以及准备修改的配置、skill 和 hook 文件。
-3. 确认无误后选择 **Install**。安装器会先创建备份；如果中途失败，会回滚本次未完成的配置。
+3. 确认无误后选择 **安装配置**（英文界面为 **Install**）。安装器会先创建备份；如果中途失败，会回滚本次未完成的配置。
 4. 重启已经打开的 Agent 会话，让新配置生效。
 5. 运行 **Agent CodeWalk: Diagnose Installation**，确认各个 Agent 实际加载了正确的 MCP 服务。
 

@@ -18,6 +18,13 @@ export interface LocalAgentOption {
   readonly label: string;
 }
 
+/** Local Agent CodeWalk integration status surfaced for first-time setup guidance. */
+export interface SetupStatus {
+  readonly installed: boolean;
+  readonly configuredAgents: readonly LocalCliAgent[];
+  readonly unconfiguredAgents: readonly LocalCliAgent[];
+}
+
 /** Narrative depth/angle when explaining a branch diff. */
 export type BranchWalkthroughStyle = "core" | "review" | "onboarding";
 
@@ -492,6 +499,7 @@ export interface ViewState {
   readonly reasoningEffort: ReasoningEffort;
   readonly languagePreference: LanguagePreference;
   readonly availableAgents: readonly LocalAgentOption[];
+  readonly setupStatus: SetupStatus;
   readonly generation: GenerationStatus;
   readonly ask: AskStatus;
   readonly threads: Readonly<Record<string, TargetThread>>;

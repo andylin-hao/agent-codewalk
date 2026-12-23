@@ -6,7 +6,9 @@ import * as vscode from "vscode";
 
 import { EMPTY_BRANCH_INFO } from "./git.js";
 import { EMPTY_GRAPH } from "./graph.js";
+import { UNKNOWN_SETUP_STATUS } from "./installer.js";
 import {
+  SETUP_PROMPT_DISMISSED_KEY,
   activate,
   askAboutSelection,
   copyReviewSummary,
@@ -14,6 +16,7 @@ import {
   explainCommitsPrompt,
   explainTopicPrompt,
   jumpToStep,
+  promptFirstTimeSetup,
   updateStatusBar,
 } from "./extension.js";
 import type { WalkthroughPlayer } from "./player.js";
@@ -86,6 +89,7 @@ function emptyState(overrides: Partial<ViewState> = {}): ViewState {
     reasoningEffort: "default",
     languagePreference: "auto",
     availableAgents: [],
+    setupStatus: UNKNOWN_SETUP_STATUS,
     generation: { running: false },
     ask: { running: false },
     threads: {},
@@ -735,5 +739,90 @@ describe("branch and Q&A commands", () => {
     expect(calls).toEqual([
       { baseRef: "2222222222222222222222222222222222222222", includeWorkingTree: false },
     ]);
+  });
+
+  it("prompts first-time users once on startup and respects setup, sidebar, and dismiss choices", async () => {
+    const store = new Map<string, unknown>();
+    const globalState: Pick<vscode.Memento, "get" | "update"> = {
+      get: <T>(key: string, defaultValue?: T): T =>
+        (store.has(key) ? store.get(key) : defaultValue) as T,
+      update: (key: string, value: unknown): Thenable<void> => {
+        store.set(key, value);
+        return Promise.resolve();
+      },
+    };
+    const output = vscode.window.createOutputChannel("test", { log: true });
+
+    let setupCalls = 0;
+    let refreshCalls = 0;
+    let statusResult = {
+      installed: false,
+      configuredAgents: [] as const,
+      unconfiguredAgents: ["antigravity", "claude-code"] as ("antigravity" | "claude-code")[],
+    };
+    const installerStub = {
+      status: () => Promise.resolve(statusResult),
+      setup: () => {
+        setupCalls += 1;
+        return Promise.resolve(true);
+      },
+    };
+    const playerStub = {
+      refreshSetupStatus: () => {
+        refreshCalls += 1;
+        return Promise.resolve(statusResult);
+      },
+    };
+
+    // Skips when already installed or when autoUpgrade status is not "not-installed"
+    await promptFirstTimeSetup({ globalState }, installerStub, playerStub, output, "up-to-date");
+    expect(mockState.shownMessages).toHaveLength(0);
+
+    await promptFirstTimeSetup({}, installerStub, playerStub, output, "not-installed");
+    expect(mockState.shownMessages).toHaveLength(0);
+
+    statusResult = { installed: true, configuredAgents: [], unconfiguredAgents: [] };
+    await promptFirstTimeSetup({ globalState }, installerStub, playerStub, output, "not-installed");
+    expect(mockState.shownMessages).toHaveLength(0);
+
+    // 1. English with detected agents -> "Set up now" runs setup, refreshes status, reveals sidebar
+    statusResult = {
+      installed: false,
+      configuredAgents: [],
+      unconfiguredAgents: ["antigravity", "claude-code"],
+    };
+    mockState.informationResponses.push("Set up now");
+    await promptFirstTimeSetup({ globalState }, installerStub, playerStub, output, "not-installed");
+    expect(mockState.shownMessages.at(-1)).toContain("Antigravity, Claude Code");
+    expect(setupCalls).toBe(1);
+    expect(refreshCalls).toBe(1);
+    expect(mockState.executedCommands.map((entry) => entry.command)).toContain(
+      "agentCodeWalk.walkthrough.focus",
+    );
+
+    // 2. English with no detected agents -> "Open sidebar" reveals sidebar without calling setup
+    statusResult = { installed: false, configuredAgents: [], unconfiguredAgents: [] };
+    mockState.informationResponses.push("Open sidebar");
+    await promptFirstTimeSetup({ globalState }, installerStub, playerStub, output, "not-installed");
+    expect(mockState.shownMessages.at(-1)).toContain("MCP server");
+    expect(setupCalls).toBe(1);
+
+    // 3. Chinese with no detected agents -> dismissed without saving flag
+    mockState.language = "zh-cn";
+    mockState.informationResponses.push(undefined);
+    await promptFirstTimeSetup({ globalState }, installerStub, playerStub, output, "not-installed");
+    expect(mockState.shownMessages.at(-1)).toContain("首次使用需完成一次本地 Agent 集成配置");
+    expect(store.get(SETUP_PROMPT_DISMISSED_KEY)).toBeUndefined();
+
+    // 4. Chinese with detected agents -> "不再提示" persists dismissed state and silences future prompts
+    statusResult = { installed: false, configuredAgents: [], unconfiguredAgents: ["antigravity"] };
+    mockState.informationResponses.push("不再提示");
+    await promptFirstTimeSetup({ globalState }, installerStub, playerStub, output, "not-installed");
+    expect(mockState.shownMessages.at(-1)).toContain("已检测到：Antigravity");
+    expect(store.get(SETUP_PROMPT_DISMISSED_KEY)).toBe(true);
+
+    const countAfterDismiss = mockState.shownMessages.length;
+    await promptFirstTimeSetup({ globalState }, installerStub, playerStub, output, "not-installed");
+    expect(mockState.shownMessages).toHaveLength(countAfterDismiss);
   });
 });

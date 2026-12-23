@@ -15,6 +15,15 @@ export interface Messages {
   readonly emptyLead: string;
   readonly emptySteps: readonly string[];
   readonly setupPrimary: string;
+  readonly setupBannerStepTag: string;
+  readonly setupBannerTitle: string;
+  readonly setupBannerDetected: string;
+  readonly setupBannerNoAgents: string;
+  readonly setupBannerAction: string;
+  readonly setupAgentNeedsTag: string;
+  readonly setupAgentNeedsTitle: string;
+  readonly setupAgentNeedsBody: string;
+  readonly setupAgentNeedsAction: string;
   readonly explainBranch: string;
   readonly explainCommits: string;
   readonly chooseBase: string;
@@ -145,6 +154,18 @@ const english: Messages = {
     "Ask follow-up questions directly on the overall design or any code block.",
   ],
   setupPrimary: "Set up agent integrations",
+  setupBannerStepTag: "Step 1 · One-time setup",
+  setupBannerTitle: "Connect your local agent first",
+  setupBannerDetected:
+    "Detected local agent(s): {0}. Run one-time local setup so they load Agent CodeWalk (future extension updates sync automatically).",
+  setupBannerNoAgents:
+    "Install Antigravity, Claude Code, Codex, or OpenCode CLI, then run one-time local setup below.",
+  setupBannerAction: "Set up Agent Integrations",
+  setupAgentNeedsTag: "Needs setup",
+  setupAgentNeedsTitle: "{0} is not connected yet",
+  setupAgentNeedsBody:
+    "Your selected agent ({0}) was not part of the previous setup. Run setup once to add its MCP server and skill.",
+  setupAgentNeedsAction: "Connect {0}",
   explainBranch: "Explain current branch",
   explainCommits: "Commits…",
   chooseBase: "Base…",
@@ -326,6 +347,18 @@ const simplifiedChinese: Messages = {
     "在总体设计或任意代码块下方随时输入问题对话追问。",
   ],
   setupPrimary: "配置 Agent 集成",
+  setupBannerStepTag: "第 1 步 · 首次配置",
+  setupBannerTitle: "先完成一次本地 Agent 接入",
+  setupBannerDetected:
+    "已检测到本机 Agent：{0}。点下方完成一次本地安装后，即可一键生成代码讲解（之后插件升级会自动同步）。",
+  setupBannerNoAgents:
+    "请先安装 Antigravity、Claude Code、Codex 或 OpenCode CLI，再点击下方完成一次本地接入。",
+  setupBannerAction: "一键配置 Agent 集成",
+  setupAgentNeedsTag: "待接入",
+  setupAgentNeedsTitle: "{0} 尚未接入 Agent CodeWalk",
+  setupAgentNeedsBody:
+    "当前选择的 {0} 还未写入本地 MCP 与 skill 配置，点下方即可为其补齐集成。",
+  setupAgentNeedsAction: "为 {0} 配置集成",
   explainBranch: "讲解当前分支",
   explainCommits: "讲提交…",
   chooseBase: "基线…",

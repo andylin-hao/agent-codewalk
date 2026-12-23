@@ -4,7 +4,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
 
-import { IntegrationInstaller, companionTarget, detectedTargets } from "./installer.js";
+import {
+  IntegrationInstaller,
+  companionTarget,
+  detectedTargets,
+  inspectSetupStatus,
+} from "./installer.js";
 import { createTemporaryWorkspace } from "./test/fixtures.js";
 import { mockState, resetVscodeMock } from "./test/vscode-mock.js";
 
@@ -573,5 +578,73 @@ describe("IntegrationInstaller.autoUpgradeIfInstalled", () => {
     await fs.rm(path.join(harness.extensionPath, "bin", "agent-codewalk-mcp"));
 
     expect(await harness.installer.autoUpgradeIfInstalled()).toBe("skipped");
+  });
+});
+
+describe("inspectSetupStatus and IntegrationInstaller.status", () => {
+  it("reports unconfigured detected agents before setup, partial setup when a new agent appears, and installed=false if companion is deleted", async () => {
+    await createAgentDirectories(".codex", ".claude", ".config/opencode", ".gemini/antigravity-cli");
+
+    const before = await harness.installer.status();
+    expect(before).toEqual({
+      installed: false,
+      configuredAgents: [],
+      unconfiguredAgents: ["codex", "claude-code", "opencode", "antigravity"],
+    });
+
+    mockState.informationResponses.push("Install", undefined);
+    expect(await harness.installer.setup()).toBe(true);
+
+    const afterAll = await inspectSetupStatus(harness.home);
+    expect(afterAll).toEqual({
+      installed: true,
+      configuredAgents: ["codex", "claude-code", "opencode", "antigravity"],
+      unconfiguredAgents: [],
+    });
+
+    // Remove the installed companion binary: setup status must report installed=false
+    const manifestFile = path.join(harness.dataDirectory, "installation.json");
+    const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as {
+      companionPath: string;
+    };
+    await fs.rm(manifest.companionPath);
+    const broken = await inspectSetupStatus(harness.home);
+    expect(broken.installed).toBe(false);
+    expect(broken.configuredAgents).toEqual([]);
+    expect(broken.unconfiguredAgents).toEqual(["codex", "claude-code", "opencode", "antigravity"]);
+  });
+
+  it("identifies a newly detected agent as unconfigured after an earlier setup", async () => {
+    await createAgentDirectories(".codex");
+    mockState.informationResponses.push("Install", undefined);
+    await harness.installer.setup();
+
+    await createAgentDirectories(".gemini/antigravity-cli");
+    const status = await harness.installer.status();
+    expect(status).toEqual({
+      installed: true,
+      configuredAgents: ["codex"],
+      unconfiguredAgents: ["antigravity"],
+    });
+  });
+
+  it("localizes setup prompts in Simplified Chinese and returns false when canceled", async () => {
+    mockState.language = "zh-cn";
+
+    // Canceled returns false without writing a manifest
+    mockState.informationResponses.push(undefined);
+    expect(await harness.installer.setup()).toBe(false);
+    expect(mockState.shownMessages.at(-1)).toContain("更新以下用户级配置文件");
+
+    // Confirmed with no agents detected reports localized no-agents summary
+    mockState.informationResponses.push("安装配置", undefined);
+    expect(await harness.installer.setup()).toBe(true);
+    expect(mockState.shownMessages.at(-1)).toContain("未检测到已安装的 Agent CLI");
+
+    // Confirmed with Codex detected reports localized ready summary
+    await createAgentDirectories(".codex");
+    mockState.informationResponses.push("安装配置", undefined);
+    expect(await harness.installer.setup()).toBe(true);
+    expect(mockState.shownMessages.at(-1)).toContain("Agent CodeWalk 已就绪（Codex）");
   });
 });

@@ -1510,6 +1510,137 @@ describe("WalkthroughPlayer", () => {
     }
     envPlayer.dispose();
   });
+
+  it("refreshes setup status and guards walkthrough generation until setup is completed or bypassed", async () => {
+    let installed = false;
+    let configuredAgents: ("codex" | "antigravity")[] = [];
+    let unconfiguredAgents: ("codex" | "antigravity")[] = ["antigravity"];
+    let setupCalls = 0;
+    let runBranchCalls = 0;
+    let setupShouldSucceed = true;
+
+    const guardedPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectBranch: () =>
+          Promise.resolve({
+            isGitRepo: true,
+            branch: "feat/onboard",
+            defaultBaseRef: "main",
+            baseCandidates: ["main"],
+            dirtyFileCount: 0,
+          }),
+        listAgents: () => Promise.resolve(["antigravity"]),
+        inspectSetup: () =>
+          Promise.resolve({
+            installed,
+            configuredAgents,
+            unconfiguredAgents,
+          }),
+        runSetup: () => {
+          setupCalls += 1;
+          if (setupShouldSucceed) {
+            installed = true;
+            configuredAgents = ["antigravity"];
+            unconfiguredAgents = [];
+          }
+          return Promise.resolve(setupShouldSucceed);
+        },
+        runBranch: async () => {
+          runBranchCalls += 1;
+          const created = buildWalkthrough(
+            workspace.workspaceRoot,
+            [
+              buildStep({
+                id: "s1",
+                path: "src/lib.rs",
+                startLine: 1,
+                endLine: 3,
+                text: "pub fn ready() -> bool {\n    true\n}",
+              }),
+            ],
+            { id: `guarded-${String(runBranchCalls)}`, kind: "branch" },
+          );
+          await writeSession(workspace.dataDirectory, workspace.workspaceRoot, created);
+          return { agent: "antigravity", text: "Published." };
+        },
+      },
+    );
+
+    // 1. Dismissing the pre-flight modal aborts cleanly without running setup or CLI
+    mockState.informationResponses.push(undefined);
+    await guardedPlayer.explainCurrentBranch();
+    expect(setupCalls).toBe(0);
+    expect(runBranchCalls).toBe(0);
+
+    // 2. Choosing "Run anyway (manual setup)" runs CLI directly without calling setup
+    mockState.informationResponses.push("Run anyway (manual setup)");
+    await guardedPlayer.explainCurrentBranch();
+    expect(setupCalls).toBe(0);
+    expect(runBranchCalls).toBe(1);
+
+    // 3. Choosing "Set up & Continue" when installer is canceled aborts cleanly
+    setupShouldSucceed = false;
+    mockState.informationResponses.push("Set up & Continue");
+    await guardedPlayer.explainCurrentBranch();
+    expect(setupCalls).toBe(1);
+    expect(runBranchCalls).toBe(1);
+
+    // 4. Choosing "Set up & Continue" (Chinese UI) completes setup and proceeds automatically
+    mockState.language = "zh-cn";
+    setupShouldSucceed = true;
+    mockState.informationResponses.push("立即配置并继续");
+    await guardedPlayer.explainCurrentBranch();
+    expect(setupCalls).toBe(2);
+    expect(runBranchCalls).toBe(2);
+    expect(guardedPlayer.getState().setupStatus.installed).toBe(true);
+
+    // 5. Once fully configured, generation proceeds with zero prompts
+    const messagesBefore = mockState.shownMessages.length;
+    await guardedPlayer.explainCurrentBranch();
+    expect(runBranchCalls).toBe(3);
+    expect(mockState.shownMessages.length).toBe(messagesBefore);
+
+    // 6. When installed=true but selected agent is unconfigured, prompts specifically for that agent
+    configuredAgents = ["codex"];
+    unconfiguredAgents = ["antigravity"];
+    mockState.configuration.set("agentCodeWalk.preferredAgent", "antigravity");
+    mockState.informationResponses.push("立即配置并继续");
+    await guardedPlayer.explainCurrentBranch();
+    expect(mockState.shownMessages.at(-1)).toContain("Antigravity");
+    expect(setupCalls).toBe(3);
+    expect(runBranchCalls).toBe(4);
+
+    // Also cover English wording for an unconfigured selected agent
+    mockState.language = "en";
+    configuredAgents = ["codex"];
+    unconfiguredAgents = ["antigravity"];
+    mockState.informationResponses.push("Run anyway (manual setup)");
+    await guardedPlayer.explainCurrentBranch();
+    expect(mockState.shownMessages.at(-1)).toContain("Antigravity is not configured");
+    expect(runBranchCalls).toBe(5);
+
+    guardedPlayer.dispose();
+
+    // 7. Failing inspectSetup falls back safely to UNKNOWN_SETUP_STATUS
+    const failingInspectPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectSetup: () => Promise.reject(new Error("permission denied")),
+      },
+    );
+    const fallback = await failingInspectPlayer.refreshSetupStatus();
+    expect(fallback).toEqual({ installed: false, configuredAgents: [], unconfiguredAgents: [] });
+    failingInspectPlayer.dispose();
+  });
 });
 
 describe("groupByFile", () => {

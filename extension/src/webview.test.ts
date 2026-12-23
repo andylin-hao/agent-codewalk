@@ -216,6 +216,7 @@ function createPlayerStub(): {
     refresh: () => record("refresh"),
     refreshBranchInfo: () => record("refreshBranchInfo"),
     refreshAvailableAgents: () => record("refreshAvailableAgents"),
+    refreshSetupStatus: () => record("refreshSetupStatus"),
     select: (id: string) => record(`select:${id}`),
     selectStep: (id: string) => record(`selectStep:${id}`),
     toggleStep: (id: string) => record(`toggleStep:${id}`),
@@ -304,7 +305,10 @@ describe("WalkthroughViewProvider", () => {
   it.each([
     [{ type: "next" }, ["next"]],
     [{ type: "previous" }, ["previous"]],
-    [{ type: "refresh" }, ["refresh", "refreshBranchInfo", "refreshAvailableAgents"]],
+    [
+      { type: "refresh" },
+      ["refresh", "refreshBranchInfo", "refreshAvailableAgents", "refreshSetupStatus"],
+    ],
     [{ type: "showDiff" }, ["showDiff"]],
     [{ type: "showOverview" }, ["showOverview"]],
     [{ type: "startReading" }, ["startReading"]],
@@ -401,6 +405,11 @@ describe("html", () => {
   it("renders every region the state update addresses", () => {
     const page = html();
     for (const id of [
+      "setup-banner",
+      "setup-banner-tag",
+      "setup-banner-title",
+      "setup-banner-body",
+      "setup-banner-action",
       "branch-bar",
       "language-select",
       "agent-select",
@@ -482,6 +491,8 @@ describe("html", () => {
   it("renders in the editor's language", () => {
     const page = html(messagesFor("zh-cn"));
     expect(page).toContain("配置 Agent 集成");
+    expect(page).toContain("第 1 步 · 首次配置");
+    expect(page).toContain("一键配置 Agent 集成");
     expect(page).toContain("流程图");
     expect(page).toContain("整体架构与流程");
     expect(page).toContain("流水线");

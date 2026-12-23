@@ -4,6 +4,25 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.10.2
+
+### Guided first-time local agent setup
+
+- Add `inspectSetupStatus()` and `ViewState.setupStatus` to detect whether one-time local
+  agent setup has been completed and which installed agents (`Codex`, `Claude Code`,
+  `OpenCode`, `Antigravity`) are configured vs still waiting for setup.
+- Show a prominent **Step 1 · First-time setup** card at the top of the sidebar before
+  setup is complete (promoting its button to the primary CTA and listing detected local
+  agents), and show a targeted banner when a newly selected agent is not yet configured.
+- Show a non-nagging first-launch welcome notification (`Set up now` / `Open sidebar` /
+  `Don't ask again`) when no installation manifest exists yet.
+- Add a pre-flight setup guard before running branch, commit, update, or topic
+  walkthroughs that offers **Set up & Continue** (automatically resuming generation once
+  setup finishes) or **Run anyway (manual setup)**.
+- Localize the setup confirmation modal, progress notification, and completion summary in
+  Simplified Chinese and English while preserving explicit first-install confirmation and
+  backup/rollback safety.
+
 ## 0.10.1
 
 ### Proxy and custom environment variables for local agent CLIs

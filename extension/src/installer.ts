@@ -16,11 +16,12 @@ import {
 import { probeAgents, type CommandRunner } from "./probe.js";
 import { effectiveLanguage } from "./player.js";
 import { dataDirectory } from "./storage.js";
+import type { LocalCliAgent, SetupStatus } from "./types.js";
 import { withFileTransaction } from "./file-transaction.js";
 
 const PRODUCT = "agent-codewalk";
 /** The release this extension ships, and the companion version it installs. */
-export const VERSION = "0.10.1";
+export const VERSION = "0.10.2";
 
 type AgentName = "Codex" | "Claude Code" | "OpenCode" | "Antigravity";
 
@@ -55,6 +56,45 @@ interface SetupResult {
 
 export type AutoUpgradeStatus = "not-installed" | "up-to-date" | "upgraded" | "skipped";
 
+export const UNKNOWN_SETUP_STATUS: SetupStatus = {
+  installed: false,
+  configuredAgents: [],
+  unconfiguredAgents: [],
+};
+
+function agentNameToCliId(name: AgentName): LocalCliAgent {
+  switch (name) {
+    case "Codex":
+      return "codex";
+    case "Claude Code":
+      return "claude-code";
+    case "OpenCode":
+      return "opencode";
+    case "Antigravity":
+      return "antigravity";
+  }
+}
+
+/**
+ * Inspects whether one-time integration setup has been completed and which detected local
+ * agents are configured vs still waiting for setup. Pure filesystem check, safe to run on
+ * startup and sidebar refresh.
+ */
+export async function inspectSetupStatus(home: string = os.homedir()): Promise<SetupStatus> {
+  const [manifest, detected] = await Promise.all([readManifest(), detectedTargets(home)]);
+  const installed = manifest !== undefined && (await exists(manifest.companionPath));
+  const configuredAgents = installed ? manifest.agents.map(agentNameToCliId) : [];
+  const configuredSet = new Set<LocalCliAgent>(configuredAgents);
+  const unconfiguredAgents = detected
+    .map((target) => agentNameToCliId(target.name))
+    .filter((id) => !configuredSet.has(id));
+  return {
+    installed,
+    configuredAgents,
+    unconfiguredAgents,
+  };
+}
+
 export class IntegrationInstaller {
   /**
    * @param context Supplies the bundled companion and skill resources.
@@ -69,7 +109,13 @@ export class IntegrationInstaller {
     private readonly runner?: CommandRunner,
   ) {}
 
-  public async setup(): Promise<void> {
+  /** Returns current local setup status for this user home directory. */
+  public async status(): Promise<SetupStatus> {
+    return inspectSetupStatus(this.home);
+  }
+
+  public async setup(): Promise<boolean> {
+    const chinese = effectiveLanguage().toLowerCase().startsWith("zh");
     const targets = await detectedTargets(this.home);
     const source = await this.resolveCompanionSource();
     const planned = [
@@ -80,28 +126,42 @@ export class IntegrationInstaller {
         ...(target.hookPath === undefined ? [] : [`${target.name} hooks: ${target.hookPath}`]),
       ]),
     ];
+    const installButton = chinese ? "安装配置" : "Install";
+    const promptMessage = chinese
+      ? `Agent CodeWalk 将安装本地 companion 并更新以下用户级配置文件（修改前会自动备份，绝不覆盖非本插件管理的条目）：\n\n${planned.join("\n")}`
+      : `Agent CodeWalk will install a local companion and update these user-level files:\n\n${planned.join("\n")}`;
     const confirmation = await vscode.window.showInformationMessage(
-      `Agent CodeWalk will install a local companion and update these user-level files:\n\n${planned.join("\n")}`,
+      promptMessage,
       { modal: true },
-      "Install",
+      installButton,
     );
-    if (confirmation !== "Install") {
-      return;
+    if (confirmation !== installButton) {
+      return false;
     }
     const previousManifest = await readManifest();
     const result = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: "Setting up Agent CodeWalk integrations",
+        title: chinese
+          ? "正在配置 Agent CodeWalk 本地集成…"
+          : "Setting up Agent CodeWalk integrations",
         cancellable: false,
       },
       () => this.performSetup(source, targets, previousManifest?.companionPath),
     );
-    const agentSummary = result.agents.length === 0 ? "no installed agents were detected" : result.agents.join(", ");
+    const agentSummary =
+      result.agents.length === 0
+        ? chinese
+          ? "未检测到已安装的 Agent CLI"
+          : "no installed agents were detected"
+        : result.agents.join(", ");
     const warning = result.warnings.length === 0 ? "" : ` ${result.warnings.join(" ")}`;
     await vscode.window.showInformationMessage(
-      `Agent CodeWalk is ready for ${agentSummary}. Restart active agent sessions to load the MCP server and skill. Codex may ask you to review the new Stop hook in /hooks.${warning}`,
+      chinese
+        ? `Agent CodeWalk 已就绪（${agentSummary}）。侧边栏按钮可直接使用；已打开的交互式 Agent 会话重启后即可加载新版 MCP 与 skill。${warning}`
+        : `Agent CodeWalk is ready for ${agentSummary}. Restart active agent sessions to load the MCP server and skill. Codex may ask you to review the new Stop hook in /hooks.${warning}`,
     );
+    return true;
   }
 
   /**
