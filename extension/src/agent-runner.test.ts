@@ -671,6 +671,8 @@ describe("buildUpdateWalkthroughPrompt and runUpdateWalkthrough", () => {
     expect(zh).toContain("wt-base");
     expect(zh).toContain("updateSteps");
     expect(zh).toContain("slab");
+    expect(zh).toContain("说人话铁律");
+    expect(zh).toContain("严禁顿号长串");
 
     const en = buildUpdateWalkthroughPrompt({
       walkthrough,
@@ -682,6 +684,31 @@ describe("buildUpdateWalkthroughPrompt and runUpdateWalkthrough", () => {
     expect(en).toContain("update_walkthrough");
     expect(en).toContain("includeWorkingTree=false");
     expect(en).toContain("keeping its original `id`");
+    expect(en).toContain("Plain-language readability rules");
+
+    const zhCommits = buildBranchWalkthroughPrompt({
+      baseRef: "HEAD~2",
+      includeWorkingTree: false,
+      style: "core",
+      commitsOnly: true,
+      language: "zh-CN",
+      agent: "antigravity",
+    });
+    expect(zhCommits).toContain("单独讲解指定的新提交");
+    expect(zhCommits).toContain("聚焦新提交");
+    expect(zhCommits).toContain('baseRef="HEAD~2"');
+    expect(zhCommits).toContain("严禁自造抽象黑话");
+
+    const enCommits = buildBranchWalkthroughPrompt({
+      baseRef: "HEAD~1",
+      includeWorkingTree: false,
+      style: "core",
+      commitsOnly: true,
+      language: "en",
+      agent: "claude-code",
+    });
+    expect(enCommits).toContain("focused ONLY on the selected new commits");
+    expect(enCommits).toContain("No invented abstract buzzwords");
 
     let captured: CliExecutionInput | undefined;
     const result = await runUpdateWalkthrough(

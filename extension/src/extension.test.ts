@@ -11,6 +11,7 @@ import {
   askAboutSelection,
   copyReviewSummary,
   explainBranchWithBase,
+  explainCommitsPrompt,
   explainTopicPrompt,
   jumpToStep,
   updateStatusBar,
@@ -635,6 +636,104 @@ describe("branch and Q&A commands", () => {
     expect(topics).toEqual([
       "Explain the overall request lifecycle",
       "讲解 KV cache slab 分配流程",
+    ]);
+  });
+
+  it("lets the user pick new commits or recent commits to explain standalone", async () => {
+    const calls: unknown[] = [];
+    const output = vscode.window.createOutputChannel("test", { log: true });
+
+    const nonGitPlayer = {
+      refreshBranchInfo: () => Promise.resolve(EMPTY_BRANCH_INFO),
+    } as unknown as WalkthroughPlayer;
+    await explainCommitsPrompt(nonGitPlayer, output);
+    expect(mockState.shownMessages.at(-1)).toContain("Git repository");
+
+    const singleRootPlayer = {
+      refreshBranchInfo: () =>
+        Promise.resolve({
+          isGitRepo: true,
+          branch: "main",
+          baseCandidates: ["HEAD"],
+          dirtyFileCount: 0,
+        }),
+      listRecentCommits: () =>
+        Promise.resolve([
+          {
+            fullSha: "1111111111111111111111111111111111111111",
+            sha: "1111111",
+            subject: "initial",
+            hasParent: false,
+          },
+        ]),
+      getState: () => emptyState(),
+    } as unknown as WalkthroughPlayer;
+    await explainCommitsPrompt(singleRootPlayer, output);
+    expect(mockState.shownMessages.at(-1)).toContain("no comparable commits");
+
+    mockState.language = "zh-cn";
+    const commitPlayer = {
+      refreshBranchInfo: () =>
+        Promise.resolve({
+          isGitRepo: true,
+          branch: "feat/env",
+          baseCandidates: ["main", "HEAD~1", "HEAD"],
+          dirtyFileCount: 2,
+        }),
+      listRecentCommits: () =>
+        Promise.resolve([
+          {
+            fullSha: "4444444444444444444444444444444444444444",
+            sha: "4444444",
+            subject: "fix: cancel stuck env op",
+            hasParent: true,
+          },
+          {
+            fullSha: "3333333333333333333333333333333333333333",
+            sha: "3333333",
+            subject: "feat: explicit env state",
+            hasParent: true,
+          },
+          {
+            fullSha: "2222222222222222222222222222222222222222",
+            sha: "2222222",
+            subject: "refactor: unify slot cleanup",
+            hasParent: true,
+          },
+          {
+            fullSha: "1111111111111111111111111111111111111111",
+            sha: "1111111",
+            subject: "feat: fork staging",
+            hasParent: true,
+          },
+        ]),
+      getState: () =>
+        emptyState({
+          updateAvailable: {
+            walkthroughId: "wt-1",
+            previousHeadCommit: "2222222222222222222222222222222222222222",
+            currentHeadCommit: "4444444444444444444444444444444444444444",
+            newCommitCount: 2,
+            commits: [{ sha: "4444444", subject: "fix: cancel stuck env op" }],
+            rebased: false,
+            dirtyFileCount: 2,
+          },
+        }),
+      explainNewCommits: (baseRef: string, includeWorkingTree: boolean) => {
+        calls.push({ baseRef, includeWorkingTree });
+        return Promise.resolve();
+      },
+    } as unknown as WalkthroughPlayer;
+
+    // Pick the first item ("仅讲解上次讲解之后的 2 个新提交")
+    mockState.quickPickResponses.push({
+      label: "仅讲解上次讲解之后的 2 个新提交",
+      baseRef: "2222222222222222222222222222222222222222",
+      includeWorkingTree: false,
+    });
+    await explainCommitsPrompt(commitPlayer, output);
+    expect(calls).toEqual([
+      { baseRef: "2222222222222222222222222222222222222222", includeWorkingTree: false },
     ]);
   });
 });

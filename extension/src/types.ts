@@ -154,6 +154,12 @@ export interface BranchCommit {
   readonly subject: string;
 }
 
+/** One commit listed in the recent-commits picker for standalone commit walkthroughs. */
+export interface RecentCommit extends BranchCommit {
+  readonly fullSha: string;
+  readonly hasParent: boolean;
+}
+
 export interface BranchScope {
   readonly branch: string;
   readonly baseRef: string;

@@ -4,6 +4,32 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.10.0
+
+### Standalone new-commit walkthroughs and plain-language readability overhaul
+
+- Add standalone walkthrough generation for new commits without merging into an older
+  walkthrough:
+  - The sidebar update banner now offers both **Explain new commits** (generates a
+    focused walkthrough covering only `previousHead..HEAD`) and **Merge update**
+    (evolves the active walkthrough into `v2`/`v3` with Q&A migration).
+  - Add a **Commits…** button in the sidebar header and the **Agent CodeWalk: Explain New
+    Commits...** command (`agentCodeWalk.explainCommits`) to pick new commits since the
+    active walkthrough, the latest 1–3 commits, any recent commit range from `git log`, or
+    uncommitted edits only.
+  - Shorten 40-character commit SHA base labels to 7 characters in the scope header bar.
+- Overhaul walkthrough writing clarity across all local agent prompts (`branch`,
+  `commitsOnly`, `topic`, `update`, and follow-up Q&A), `SKILL.md`, and Rust MCP tool
+  descriptions:
+  - Require plain, problem-and-behavior-first engineering prose before naming internal
+    identifiers, banning coined jargon labels and single-sentence multi-feature run-on
+    lists (with explicit bad-vs-good examples).
+  - Require bulleted `- **Topic**: plain cause-and-effect` formatting for multi-item
+    `summary`, `updateSummary`, and `overview.design`, plus action-oriented step titles,
+    while continuing to preserve standard English technical terms verbatim in Chinese.
+- Render `#summary` with safe rich-text Markdown (bullets, bold lead-ins, clickable
+  `path:line` links) and strip raw Markdown markers from chapter preview excerpts.
+
 ## 0.9.9
 
 ### Incremental commit-based walkthrough updates

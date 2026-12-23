@@ -20,7 +20,12 @@ import {
 } from "./agent-runner.js";
 import { resolveAnchor } from "./anchors.js";
 import type { StepDiffProvider } from "./diff.js";
-import { EMPTY_BRANCH_INFO, inspectGitBranch, inspectWalkthroughUpdates } from "./git.js";
+import {
+  EMPTY_BRANCH_INFO,
+  inspectGitBranch,
+  inspectWalkthroughUpdates,
+  listRecentCommits,
+} from "./git.js";
 import { EMPTY_GRAPH, buildGraph } from "./graph.js";
 import { messagesFor, parseLanguagePreference, resolveLanguage } from "./i18n.js";
 import { VERSION } from "./installer.js";
@@ -55,6 +60,7 @@ import type {
   LocalCliAgent,
   PreferredAgent,
   ReasoningEffort,
+  RecentCommit,
   SessionSummary,
   StepBreadcrumb,
   StepGraph,
@@ -86,6 +92,7 @@ export interface ExplainBranchOptions {
   readonly baseRef?: string;
   readonly includeWorkingTree?: boolean;
   readonly style?: BranchWalkthroughStyle;
+  readonly commitsOnly?: boolean;
 }
 
 export interface AskSelectionContext {
@@ -100,6 +107,7 @@ export interface PlayerDependencies {
     workspaceRoot: string,
     walkthrough: Walkthrough,
   ) => Promise<WalkthroughUpdateAvailability | undefined>;
+  readonly listCommits?: (workspaceRoot: string, limit?: number) => Promise<readonly RecentCommit[]>;
   readonly listAgents?: () => Promise<readonly LocalCliAgent[]>;
   readonly runBranch?: (
     workspaceRoot: string,
@@ -608,6 +616,7 @@ export class WalkthroughPlayer implements vscode.Disposable {
     const baseRef = options.baseRef ?? branchInfo.defaultBaseRef;
     const includeWorkingTree = options.includeWorkingTree ?? true;
     const style = options.style ?? configuredBranchStyle();
+    const commitsOnly = options.commitsOnly === true;
     const executeBranch =
       this.deps.runBranch ??
       ((workspaceRoot, promptOptions, callbacks) =>
@@ -615,12 +624,18 @@ export class WalkthroughPlayer implements vscode.Disposable {
 
     await this.runWalkthroughGeneration({
       language,
-      initialStage: messagesFor(language).generatingTitle,
+      initialStage: commitsOnly
+        ? messagesFor(language).explainCommitsTitle
+        : messagesFor(language).generatingTitle,
       ...(baseRef === undefined ? {} : { baseRef }),
-      logLabel: "Branch walkthrough",
+      logLabel: commitsOnly ? "New commits walkthrough" : "Branch walkthrough",
       missingPublishError: language.toLowerCase().startsWith("zh")
-        ? "Agent 已结束运行，但没有发布新的分支讲解。请确认已运行「配置 Agent 集成」且当前分支存在改动。"
-        : "The agent finished without publishing a new walkthrough. Confirm Setup Agent Integrations was run and that this branch has changes.",
+        ? commitsOnly
+          ? "Agent 已结束运行，但没有发布新的提交讲解。请确认已运行「配置 Agent 集成」且所选提交范围存在改动。"
+          : "Agent 已结束运行，但没有发布新的分支讲解。请确认已运行「配置 Agent 集成」且当前分支存在改动。"
+        : commitsOnly
+          ? "The agent finished without publishing a walkthrough for the selected commits. Confirm Setup Agent Integrations was run and that the commit range has changes."
+          : "The agent finished without publishing a new walkthrough. Confirm Setup Agent Integrations was run and that this branch has changes.",
       run: (commonOptions, callbacks) =>
         executeBranch(
           root,
@@ -628,11 +643,38 @@ export class WalkthroughPlayer implements vscode.Disposable {
             ...(baseRef === undefined ? {} : { baseRef }),
             includeWorkingTree,
             style,
+            ...(commitsOnly ? { commitsOnly: true } : {}),
             ...commonOptions,
           },
           callbacks,
         ),
     });
+  }
+
+  /**
+   * Generates a standalone walkthrough focused solely on new commits (either commits
+   * landed after the active walkthrough or an explicit baseRef..HEAD commit range).
+   */
+  public async explainNewCommits(
+    baseRef?: string,
+    includeWorkingTree = false,
+  ): Promise<void> {
+    const resolvedBase = baseRef ?? this.updateAvailable?.previousHeadCommit ?? "HEAD~1";
+    await this.explainCurrentBranch({
+      baseRef: resolvedBase,
+      includeWorkingTree,
+      commitsOnly: true,
+    });
+  }
+
+  /** Lists recent commits in the active Git workspace for the standalone commit picker. */
+  public async listRecentCommits(limit = 15): Promise<readonly RecentCommit[]> {
+    const root = await this.resolvePrimaryWorkspaceRoot();
+    if (root === undefined) {
+      return [];
+    }
+    const list = this.deps.listCommits ?? listRecentCommits;
+    return list(root, limit);
   }
 
   /** Generates a top-down architecture, feature, or module walkthrough via the local agent CLI. */
@@ -1500,6 +1542,9 @@ export function effectiveLanguage(): string {
 
 function conciseExcerpt(text: string): string {
   const firstLine = text
+    .replaceAll(/^\s*[-*•]\s+/gmu, "")
+    .replaceAll(/\*\*([^*]+)\*\*/gu, "$1")
+    .replaceAll(/`([^`]+)`/gu, "$1")
     .replaceAll(/\s+/gu, " ")
     .trim();
   if (firstLine.length === 0) {

@@ -5,6 +5,7 @@ import {
   inspectGitBranch,
   inspectWalkthroughUpdates,
   isSafeGitRef,
+  listRecentCommits,
   type GitRunner,
 } from "./git.js";
 import { buildStep, buildWalkthrough } from "./test/fixtures.js";
@@ -197,5 +198,45 @@ describe("inspectWalkthroughUpdates", () => {
 
     const expWithoutCommit = buildWalkthrough("/workspace", [step], { kind: "explanation" });
     expect(await inspectWalkthroughUpdates("/workspace", expWithoutCommit, sameHead)).toBeUndefined();
+  });
+});
+
+describe("listRecentCommits", () => {
+  it("parses commit SHAs, parent availability, and subjects", async () => {
+    const runner = createRunner({
+      "log -n 5 --format=%H%x1f%h%x1f%P%x1f%s": [
+        "3333333333333333333333333333333333333333\u001f3333333\u001f2222222\u001ffeat: add cancel guard",
+        "2222222222222222222222222222222222222222\u001f2222222\u001f1111111 0000000\u001fmerge: sync main",
+        "1111111111111111111111111111111111111111\u001f1111111\u001f\u001finitial commit",
+      ].join("\n"),
+    });
+    const commits = await listRecentCommits("/workspace", 5, runner);
+    expect(commits).toEqual([
+      {
+        fullSha: "3333333333333333333333333333333333333333",
+        sha: "3333333",
+        subject: "feat: add cancel guard",
+        hasParent: true,
+      },
+      {
+        fullSha: "2222222222222222222222222222222222222222",
+        sha: "2222222",
+        subject: "merge: sync main",
+        hasParent: true,
+      },
+      {
+        fullSha: "1111111111111111111111111111111111111111",
+        sha: "1111111",
+        subject: "initial commit",
+        hasParent: false,
+      },
+    ]);
+  });
+
+  it("returns empty outside a Git repository", async () => {
+    const runner = createRunner({
+      "log -n 15 --format=%H%x1f%h%x1f%P%x1f%s": new Error("not a git repo"),
+    });
+    expect(await listRecentCommits("/workspace", 15, runner)).toEqual([]);
   });
 });

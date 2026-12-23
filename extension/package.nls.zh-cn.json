@@ -31,6 +31,7 @@
   "configuration.trigger.manual": "按需（默认）：日常 Agent 对话不注入讲解提示词、不浪费 token；需要时从侧边栏一键触发或手动要求讲解。",
   "command.explainBranch.title": "讲解当前分支",
   "command.explainBranchWithBase.title": "讲解分支 Diff（选择基线）...",
+  "command.explainCommits.title": "单独讲解新提交...",
   "command.explainTopic.title": "讲解代码库或指定模块...",
   "command.updateWalkthrough.title": "基于新提交增量更新当前讲解",
   "command.cancelGeneration.title": "取消生成讲解",

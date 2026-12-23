@@ -296,7 +296,7 @@ fn branch_publish_tool() -> Value {
                 "baseRef": { "type": "string", "minLength": 1, "description": "Optional Git base ref matching inspect_branch_diff." },
                 "includeWorkingTree": { "type": "boolean", "description": "Include uncommitted workspace changes (default true)." },
                 "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-                "summary": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                "summary": { "type": "string", "minLength": 1, "maxLength": 10000, "description": "Plain-language overview for someone who has not opened a file yet. Use short bullet lines (- **Topic**: plain cause-and-effect) when covering multiple changes; avoid jargon-packed single-sentence lists." },
                 "overview": overview_schema(),
                 "goal": { "type": "string", "minLength": 1 },
                 "agent": { "enum": ["codex", "claude-code", "opencode", "antigravity", "other"] },
@@ -339,7 +339,7 @@ fn walkthrough_update_tool() -> Value {
                 "title": { "type": "string", "minLength": 1, "maxLength": 200 },
                 "summary": { "type": "string", "minLength": 1, "maxLength": 10000 },
                 "overview": overview_schema(),
-                "updateSummary": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "Concise 1-2 sentence summary of what changed in this revision." },
+                "updateSummary": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "Plain-language summary of what changed in this revision. Use 2-4 short bullet lines (- **Topic**: concrete problem solved and behavior changed) whenever covering multiple changes; never cram multiple features into one dense jargon-heavy sentence." },
                 "updateSteps": step_patches_schema(),
                 "addSteps": add_steps_schema(),
                 "removeStepIds": {
@@ -432,8 +432,8 @@ fn overview_schema() -> Value {
         "required": ["problem", "design"],
         "description": "Structured top-down architecture overview shown before stepping into code blocks.",
         "properties": {
-            "problem": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "What problem or requirement this change solves." },
-            "design": { "type": "string", "minLength": 1, "maxLength": 10000, "description": "Overall architecture, before-vs-after mental model, and key design decisions." },
+            "problem": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "One plain-language sentence describing the concrete problem or requirement solved (avoid stacking private code identifiers)." },
+            "design": { "type": "string", "minLength": 1, "maxLength": 10000, "description": "2-4 short plain-language bullet lines (- **Topic**: what changed and why) instead of a dense paragraph or jargon-heavy run-on sentence." },
             "takeaways": {
                 "type": "array",
                 "maxItems": 20,
@@ -499,7 +499,7 @@ fn steps_schema() -> Value {
                 "role": { "enum": ["chapter", "entry", "core", "data", "wiring", "guard", "test", "context"], "description": "Narrative role of this block in the overall design." },
                 "startLine": { "type": "integer", "minimum": 1, "description": "Required for leaf steps. May be omitted on a parent step." },
                 "endLine": { "type": "integer", "minimum": 1 },
-                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Plain action-oriented title describing what this step does or prevents, not a raw symbol/jargon label." },
                 "transition": {
                     "type": "string",
                     "minLength": 1,

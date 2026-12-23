@@ -31,6 +31,7 @@
   "configuration.trigger.manual": "On request (default): normal agent coding runs with zero walkthrough hook overhead; generate walkthroughs on demand from the sidebar or when you explicitly ask.",
   "command.explainBranch.title": "Explain Current Branch",
   "command.explainBranchWithBase.title": "Explain Branch Diff (Choose Base)...",
+  "command.explainCommits.title": "Explain New Commits...",
   "command.explainTopic.title": "Explain Codebase or Module...",
   "command.updateWalkthrough.title": "Update Walkthrough With New Commits",
   "command.cancelGeneration.title": "Cancel Walkthrough Generation",

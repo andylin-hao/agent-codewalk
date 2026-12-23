@@ -42,9 +42,9 @@ Still answer in the conversation. The walkthrough is not a replacement for the a
 
 Skip it for questions that point at no code: how to configure something, what to do next, whether a design is sound.
 
-## C. Explaining the current branch diff (pure core narrative)
+## C. Explaining the current branch diff or standalone new commits (pure core narrative)
 
-Use `inspect_branch_diff` followed by `publish_branch_walkthrough` when the user asks to explain the current branch's changes or clicks **Explain Current Branch** in the editor.
+Use `inspect_branch_diff` followed by `publish_branch_walkthrough` when the user asks to explain the current branch's changes, clicks **Explain Current Branch**, or asks to explain **only the latest / new commits** standalone (pass the previous commit SHA or `HEAD~N` as `baseRef` with `includeWorkingTree: false`).
 
 - No `begin_task` and no baseline.
 - Call `inspect_branch_diff` first to see the merge base, commit subjects, changed files, line counts, and exact changed hunks. Then trace the real callers and entry points of the core added/modified symbols (even if the caller files were untouched).
@@ -71,7 +71,7 @@ Use `inspect_walkthrough_delta` followed by `update_walkthrough` when the user a
   - Put `deleted` or obsolete step IDs in `removeStepIds`.
   - Put new core logic blocks in `addSteps` (with `parentId` and `insertAfter`, or pass `stepOrder`).
   - Pass `overview` only when the new commits changed the overall problem, design, takeaways, or diagram links (or removed a step referenced by the diagram); otherwise omit it to keep the existing overview.
-  - Always include a concise `updateSummary` (1 to 2 sentences) explaining what changed in this revision. If `strategy` is `"rewrite-recommended"`, reorganize chapters freely so the story stays coherent.
+  - Always include a plain-language `updateSummary`: for a single small fix, write one clear sentence; for 2 or more changes, write 2 to 4 crisp bullet lines (`- **Short topic**: what problem this solved and how`) instead of cramming everything into one dense sentence. If `strategy` is `"rewrite-recommended"`, reorganize chapters freely so the story stays coherent.
 
 ## Structuring the walkthrough
 
@@ -101,6 +101,18 @@ A step is what a colleague would point at while explaining out loud: one block, 
 The reader has your words on one side and the highlighted code on the other, and has not seen this code before. Explain and guide. Do not summarize, and do not sell.
 
 **Language.** Write in the language the user is writing in, and follow that language's own conventions instead of translating your usual phrasing: Chinese prose uses 全角标点 and natural Chinese engineering sentence rhythm (avoid stiff literal translations of English clauses or awkward passive voice), and English prose uses plain active voice. In Chinese (and other non-English prose), **preserve standard English technical and domain terms verbatim rather than translating them literally** — for example, keep `slab` (never translate it as 「平板」), `arena`, `slot`, `shard`, `token`, `KV cache`, `tensor`, `batch`, `worker`, `actor`, `rollout`, `checkpoint`, `hook`, `middleware`, `pipeline`, `handle`, `mutex`, `runtime`, `baseline`, `hunk`, `diff`, and `anchor`, alongside all code identifiers, type names, paths, and tool names.
+
+**Plain-language first (no jargon salads or run-on lists).** Explain like a thoughtful senior teammate at a whiteboard, not like a dense paper abstract:
+
+- **Problem and behavior first, internal symbols second.** Say what broke before or what the change accomplishes in plain words before mentioning private identifiers like `_EnvState` or `_run_env_op`.
+- **Never invent grandiose buzzwords or stack 3+ modifiers on a noun.** Replace opaque labels ("three-source `is_busy` slot cleanup barrier", "subtask guardrail") with concrete verbs ("unifies the 3 places that clear `is_busy` so an exception cannot leave a slot stuck").
+- **One idea per sentence; use short bullets for multi-part summaries.** Never cram 3+ distinct changes into one comma- or `、`-separated sentence. Whenever `summary`, `updateSummary`, or `overview.design` covers multiple changes, write 2 to 4 crisp bullet lines (`- **Short topic**: plain cause-and-effect`) citing at most 1 to 2 identifiers per bullet:
+  - Bad: "更新了 EnvServer 显式 `_EnvState` 状态机与三源 `is_busy` 槽位清理屏障、`_run_env_op` 可取消子任务护栏、三阶段延迟发布 `/fork`、主动中断与延迟关闭回收。"
+  - Good:
+    - **统一生命周期状态**：用 `_EnvState` 代替零散布尔标志，明确区分空闲、运行中和关闭中，避免并发时状态打架。
+    - **防止槽位泄漏**：把原先分散在 3 处的 `is_busy` 清理收口到同一路径，避免异常退出后槽位一直占着不放。
+    - **支持中途取消耗时操作**：把环境调用放进可取消的子任务（`_run_env_op`），超时或中断时能立刻停掉后台工作。
+- **Action-oriented titles.** Phrase every step `title` around concrete intent ("Cancel background env work on timeout"), never an opaque symbol label.
 
 **Form.** Three or four sentences per step, in this order:
 

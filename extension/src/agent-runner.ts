@@ -57,6 +57,7 @@ export interface BranchPromptOptions {
   readonly baseRef?: string;
   readonly includeWorkingTree: boolean;
   readonly style: BranchWalkthroughStyle;
+  readonly commitsOnly?: boolean;
   readonly language: string;
   readonly agent: LocalCliAgent;
 }
@@ -273,18 +274,36 @@ const ENGLISH_STEP_VISUAL_RULES = [
   "     * **No prose duplication**: whenever a step includes `visual`, keep `explanation` to 1-2 crisp sentences covering only the *why*, invariants, or edge cases not visible in the graphic.",
 ].join("\n");
 
-const CHINESE_TECHNICAL_STYLE_RULES = [
-  "   - **中文写作与术语规范（严禁机翻腔）**：",
-  "     * 用自然、地道的中文工程技术语言与全角标点写讲解，像资深工程师面对面串讲一样流畅，避免英文从句直译和生硬被动语态。",
-  "     * **行业通用的英文技术术语、系统/数据结构/领域专有名词必须保留英文原词，严禁字面直译**：例如 `slab`（绝不要译成「平板」）、`arena`、`slot`、`shard`、`token`、`KV cache`、`tensor`、`batch`、`worker`、`actor`、`rollout`、`checkpoint`、`hook`、`middleware`、`pipeline`、`handle`、`mutex`、`runtime`、`baseline`、`hunk`、`diff`、`anchor` 等，以及所有代码标识符、类型名、文件名、路径和工具名均保持原样。",
+const CHINESE_PLAIN_LANGUAGE_RULES = [
+  "   - **清晰易懂、说人话铁律（极其重要，严禁黑话堆砌与顿号串烧）**：",
+  "     * **先讲人话问题与行为，再顺带提代码符号**：先用日常工程大白话说清“原来会出什么问题 / 为什么需要改 / 现在怎么工作”，再把关键函数或类型名放在括号或后半句；严禁一上来就拿 `_EnvState`、`_run_env_op`、`is_busy` 这类内部私有标识符堆砌当主语。",
+  "     * **严禁自造抽象黑话和定语套娃**：不要生造代码中不存在的包装词（如「三源槽位清理屏障」「可取消子任务护栏」「三阶段延迟发布」「链路收口」「多维治理」），也不要在一条名词前连叠多层定语；直接用具体动词说清实际动作（如「把原先分散在 3 处的清理统一收口」「超时时立刻取消正在跑的子任务」「先准备完新环境再对外暴露」）。",
+  "     * **一句只说一件事，严禁顿号长串**：单句尽量短小清楚（约 20~35 字），绝对禁止用顿号「、」把 3 件以上改动硬塞进一句话里。凡是 `summary`、`updateSummary`、`overview.design` 涵盖 2 个以上要点，**必须换行用 `- **简短主题**：一句人话因果（原问题/目的 → 怎么做）` 分条列出**（每条 1 件事，每条最多引用 1~2 个关键符号）。",
+  "     * **反面 vs 正面示范**：",
+  "       - ✗ 严禁这样写：「更新了 EnvServer 显式 `_EnvState` 状态机与三源 `is_busy` 槽位清理屏障、`_run_env_op` 可取消子任务护栏、三阶段延迟发布 `/fork`、主动中断与延迟关闭回收。」（黑话堆叠、顿号串烧，读完完全不知道在说什么）",
+  "       - ✓ 必须这样写：",
+  "         - **统一生命周期状态**：用 `_EnvState` 代替零散布尔标志，明确区分空闲、运行中和关闭中，避免并发时状态打架。",
+  "         - **防止槽位泄漏**：把原先分散在 3 处的 `is_busy` 清理收口到同一路径，避免异常退出后槽位永久卡死。",
+  "         - **支持中途取消耗时操作**：把环境调用放进可取消的子任务（`_run_env_op`），超时或中断时能立刻停掉后台工作。",
+  "     * **步骤标题与正文写给人看**：每个步骤的 `title` 用简明动宾人话写清意图（如「超时或中断时立刻取消后台任务」，不要写成「`_run_env_op` 子任务护栏」）；`explanation` 先讲清楚“以前会出什么问题 → 这段代码做了什么 → 效果是什么”，避免照念代码或堆叠私有变量名。",
+  "     * **中文地道表达 + 英文术语保留原词（严禁机翻腔）**：用自然中文工程口吻与全角标点，避免英文从句直译；行业通用技术名词保留英文原词、严禁字面直译，例如 `slab`（绝不要译成「平板」）、`arena`、`slot`、`shard`、`token`、`KV cache`、`tensor`、`batch`、`worker`、`actor`、`rollout`、`checkpoint`、`hook`、`middleware`、`pipeline`、`handle`、`mutex`、`runtime`、`baseline`、`hunk`、`diff`、`anchor` 等，以及所有代码标识符、类型名、路径和工具名保持原样。",
+].join("\n");
+
+const ENGLISH_PLAIN_LANGUAGE_RULES = [
+  "   - **Plain-language readability rules (critical—no jargon salads or run-on lists)**:",
+  "     * **Explain the problem and behavior first, name internal symbols second**: state in plain engineering English what could go wrong before or what this change achieves, then cite the function/type name naturally; never open a title or summary with a pile of private underscore identifiers.",
+  "     * **No invented abstract buzzwords or stacked noun modifiers**: avoid coined labels like 'three-source cleanup barrier' or 'subtask guardrail'; use concrete verbs describing real runtime behavior ('unifies the 3 places that clear `is_busy` so errors never leak a busy slot').",
+  "     * **One idea per sentence, bulleted summaries**: never cram 3+ distinct changes into one comma-separated sentence. Whenever `summary`, `updateSummary`, or `overview.design` covers 2+ changes, write 2-4 crisp bullet lines (`- **Short topic**: plain cause-and-effect in one sentence`) with at most 1-2 code identifiers per bullet.",
+  "     * **Action-oriented step titles**: phrase every `title` around concrete intent ('Cancel background env work on timeout'), not an opaque symbol label ('`_run_env_op` cancellation guard').",
 ].join("\n");
 
 const CHINESE_QA_STYLE_RULE =
-  "使用自然地道的中文工程表达回答，避免翻译腔；行业通用的英文技术术语与专有名词保留英文原词、严禁字面直译（如 `slab` 绝不要译成「平板」，`arena`、`slot`、`shard`、`token`、`KV cache`、`worker`、`pipeline`、`hook`、`handle`、`mutex`、`runtime`、`baseline`、`hunk`、`diff` 以及所有代码标识符和路径均保持原样）。";
+  "使用自然、直白、说人话的中文工程表达回答，先讲清核心因果再提具体代码符号，严禁堆砌自造抽象黑话或顿号长串；行业通用的英文技术术语保留原词、严禁字面直译（如 `slab` 绝不要译成「平板」，`arena`、`slot`、`shard`、`token`、`KV cache`、`worker`、`pipeline`、`hook`、`handle`、`mutex`、`runtime`、`baseline`、`hunk`、`diff` 以及所有代码标识符和路径均保持原样）。";
 
-/** Builds a clear, language-matched prompt for generating a branch core-narrative walkthrough. */
+/** Builds a clear, language-matched prompt for generating a branch or new-commits walkthrough. */
 export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): string {
   const chinese = options.language.toLowerCase().startsWith("zh");
+  const commitsOnly = options.commitsOnly === true;
   const scopeNote =
     options.baseRef === undefined
       ? chinese
@@ -298,54 +317,68 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
       ? "includeWorkingTree=true（包含当前工作区未提交改动）"
       : "includeWorkingTree=true (include staged/unstaged/untracked changes)"
     : chinese
-      ? "includeWorkingTree=false（仅对比已提交的分支 commit）"
-      : "includeWorkingTree=false (compare committed branch history only)";
+      ? "includeWorkingTree=false（仅对比已提交的 commit）"
+      : "includeWorkingTree=false (compare committed changes only)";
 
   const styleGuide = styleInstruction(options.style, chinese);
 
   if (chinese) {
+    const opening = commitsOnly
+      ? "请使用 Agent CodeWalk MCP 工具，**单独讲解指定的新提交**（只聚焦这批新提交本身解决的问题与核心改动，不要把分支更早的历史混进来），绝对不要修改任何文件。"
+      : "请使用 Agent CodeWalk MCP 工具为当前 Git 分支生成一份清晰、自顶向下的「纯核心脉络」代码讲解，不要修改任何文件。";
+    const commitFocusLine = commitsOnly
+      ? "   - **聚焦新提交**：所有章节与核心步骤都围绕这批新提交展开；如果新代码被更早的已有逻辑调用，只需补 1 个轻量调用入口（`role: \"entry\"` 或 `\"context\"`）交代触发时机即可，不要重新大篇幅展开旧提交内容。"
+      : "   - **纯核心脉络模式**：跳过机械 import、锁文件、格式化、重复样板等低信息量 hunk，companion 会自动把其余改动列到折叠清单里。";
     return [
-      "请使用 Agent CodeWalk MCP 工具为当前 Git 分支生成一份清晰、自顶向下的「纯核心脉络」代码讲解，不要修改任何文件。",
+      opening,
       "",
       "执行步骤：",
-      `1. 先调用 \`inspect_branch_diff\`（${scopeNote}，${workingTreeNote}），查看分支 commit、改动文件与精确 hunk 坐标。`,
+      `1. 先调用 \`inspect_branch_diff\`（${scopeNote}，${workingTreeNote}），查看提交记录、改动文件与精确 hunk 坐标。`,
       "2. 阅读关键改动文件，**并必须用只读搜索（`grep`/`Grep`）向上追踪核心新增/修改符号的真实调用方和触发入口**（哪怕调用方文件未改动），先打通「入口 → 调用链 → 核心改动」完整脉络再挑选代码块。",
       `3. 调用 \`publish_branch_walkthrough\`（agent="${options.agent}"，保持相同的 baseRef 与 includeWorkingTree）：`,
-      "   - 必须提供**图形优先、极简可读**的结构化 `overview`（禁止写一大段长文字）：",
-      "     * `problem`：用 **1 句短话**（不超过 60 字）说清这个分支解决什么问题。",
-      "     * `design`：用 **2~3 条极简短句**（每条换行并以 `- ` 开头，总计不超过 180 字）概括核心架构决策与权衡；具体模块关系交给 `diagram` 表达，禁止写长段落。",
-      "     * `diagram`（**视觉核心，必填**）：4~8 个高层次模块/阶段节点和有向边；每个节点填简短 `label`、一句话 `detail`（不超过 25 字）和关联章节/步骤的 `stepId`；每条边务必填 2~6 字动词 `label`（如 `触发`、`校验`、`派发`、`渲染`）直观展示流转关系。",
-      "     * `takeaways`：2~4 条精炼的一句话 Review 关注点或关键不变量。",
-      "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context），讲清：做了什么、为什么这样设计、与主线逻辑的映射关系、交给下一步什么。",
+      "   - `summary` 先用 1 句大白话说清核心目的；若包含多项改动，随后换行用 2~4 条 `- **简短主题**：一句人话说明` 分条列出，让没打开代码的人 10 秒看懂。",
+      "   - 必须提供**图形优先、极简可读**的结构化 `overview`（禁止写晦涩长段落或顿号串烧）：",
+      "     * `problem`：用 **1 句大白话**说清原来遇到了什么具体问题或痛点（禁止堆内部标识符）。",
+      "     * `design`：用 **2~4 条分点短句**（每条换行并以 `- **主题**：人话说明` 开头，讲清「原问题/目的 → 怎么改」）；具体模块流转交给 `diagram` 表达。",
+      "     * `diagram`（**视觉核心，必填**）：4~8 个高层次模块/阶段节点和有向边；每个节点填简短易懂的 `label`、一句话 `detail`（不超过 25 字）和关联章节/步骤的 `stepId`；每条边务必填 2~6 字动词 `label`（如 `触发`、`校验`、`派发`、`渲染`）直观展示流转关系。",
+      "     * `takeaways`：2~4 条说人话的一句话 Review 关注点或关键边界条件。",
+      "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context），讲清：做了什么、为什么这样改、与主线逻辑的映射关系、交给下一步什么。",
       CHINESE_NARRATIVE_CONTINUITY_RULES,
       CHINESE_STEP_VISUAL_RULES,
-      "   - **纯核心脉络模式**：跳过机械 import、锁文件、格式化、重复样板等低信息量 hunk，companion 会自动把其余改动列到折叠清单里。",
+      commitFocusLine,
       "   - **效率要求**：并行只读核心改动文件并定向 `grep` 追踪调用方，跳过无关文件，理清完整调用链后尽快调用 `publish_branch_walkthrough` 发布。",
       `   - 视角要求：${styleGuide}`,
-      CHINESE_TECHNICAL_STYLE_RULES,
+      CHINESE_PLAIN_LANGUAGE_RULES,
       "4. 发布成功后用一句话简短确认即可。",
     ].join("\n");
   }
 
+  const opening = commitsOnly
+    ? "Use the Agent CodeWalk MCP tools to publish a clear, standalone walkthrough focused ONLY on the selected new commits (do not pull in older branch history). Do not modify any files."
+    : "Use the Agent CodeWalk MCP tools to publish a clear, top-down core-narrative walkthrough of the current Git branch diff. Do not modify any files.";
+  const commitFocusLine = commitsOnly
+    ? "   - Focus strictly on the new commits: keep chapters and core steps centered on what these commits introduced; include at most one lightweight `entry`/`context` caller step when needed to show where the new code is invoked."
+    : "   - Pure core-narrative mode: skip boilerplate imports, formatting, lockfiles, and mechanical glue; the companion lists remaining hunks separately automatically.";
   return [
-    "Use the Agent CodeWalk MCP tools to publish a clear, top-down core-narrative walkthrough of the current Git branch diff. Do not modify any files.",
+    opening,
     "",
     "Instructions:",
     `1. Call \`inspect_branch_diff\` first (${scopeNote}, ${workingTreeNote}) to see the commits, changed files, and exact hunk coordinates.`,
     "2. Read the key changed files and use read-only search (`grep`/`Grep`) to trace the real callers and entry triggers of every core added or modified symbol—even when the caller file was not modified—before picking steps.",
     `3. Call \`publish_branch_walkthrough\` (agent="${options.agent}" with the same baseRef and includeWorkingTree):`,
-    "   - Provide a **visual-first, concise** structured `overview` (never write a long wall of prose):",
-    "     * `problem`: 1 crisp sentence (under 25 words) stating what this branch solves.",
-    "     * `design`: 2-3 short bullet lines (each starting with `- `, under 70 words total) covering key architectural decisions; express component flows in `diagram`, not long paragraphs.",
-    "     * `diagram` (**visual centerpiece, required**): 4-8 high-level component/stage nodes and directed edges; give each node a concise `label`, short `detail` (<= 8 words), and `stepId` linked to a chapter/step, and give every edge a short verb `label` (e.g. `parse`, `validate`, `dispatch`, `render`).",
-    "     * `takeaways`: 2-4 crisp one-line invariants or review hotspots.",
+    "   - Write `summary` so someone who has not opened a file understands the goal in 10 seconds: one plain-language lead sentence, followed by 2-4 `- **Topic**: plain cause-and-effect` bullets whenever multiple changes are included.",
+    "   - Provide a **visual-first, concise** structured `overview` (never write a long wall of prose or a jargon-packed run-on sentence):",
+    "     * `problem`: 1 plain-language sentence stating the concrete problem or pain point solved.",
+    "     * `design`: 2-4 short bullet lines (each starting with `- **Topic**: `) explaining what changed and why in plain terms; express component flows in `diagram`.",
+    "     * `diagram` (**visual centerpiece, required**): 4-8 high-level component/stage nodes and directed edges; give each node a concise plain `label`, short `detail` (<= 8 words), and `stepId` linked to a chapter/step, and give every edge a short verb `label` (e.g. `parse`, `validate`, `dispatch`, `render`).",
+    "     * `takeaways`: 2-4 crisp plain-language invariants or review hotspots.",
     "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-4 focused core code steps under each (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context) explaining what changed, why, how it maps to the overall design, and what depends on it.",
     ENGLISH_NARRATIVE_CONTINUITY_RULES,
     ENGLISH_STEP_VISUAL_RULES,
-    "   - Pure core-narrative mode: skip boilerplate imports, formatting, lockfiles, and mechanical glue; the companion lists remaining hunks separately automatically.",
+    commitFocusLine,
     "   - Stay fast: read key changed files in parallel and run targeted caller searches, skip unrelated files, and call `publish_branch_walkthrough` once the call chain is clear.",
     `   - Style focus: ${styleGuide}`,
-    "   - Write clear, concise English.",
+    ENGLISH_PLAIN_LANGUAGE_RULES,
     "4. Once published, reply with a one-sentence confirmation.",
   ].join("\n");
 }
@@ -362,17 +395,18 @@ export function buildTopicExplanationPrompt(options: TopicPromptOptions): string
       "执行步骤：",
       "1. 先只读探索代码库目录结构、真实入口/触发点，以及与上述主题直接相关的核心模块（尽量并行读取关键文件，并用 `grep`/`Grep` 查清核心函数被谁调用）。",
       "2. 理清「外部入口 → 主干调度 → 核心机制 → 状态/输出」端到端调用链路后，再组织逐块讲解。",
-      `3. 调用 \`publish_explanation\`（agent="${options.agent}"，\`topic\` 填用户的主题，\`title\` 与 \`summary\` 清晰概括核心结论）：`,
-      "   - 必须提供**图形优先、极简可读**的结构化 `overview`（禁止写一大段长文字）：",
-      "     * `problem`：用 **1 句短话**（不超过 60 字）说清该代码库、功能或模块的核心职责与解决的问题。",
-      "     * `design`：用 **2~3 条极简短句**（每条换行并以 `- ` 开头，总计不超过 180 字）概括整体分层、核心机制或关键设计权衡；具体调用与数据流交给 `diagram` 表达，禁止写长段落。",
-      "     * `diagram`（**视觉核心，必填**）：4~8 个高层次组件/阶段节点和有向边；每个节点填简短 `label`、一句话 `detail`（不超过 25 字）和关联章节/步骤的 `stepId`；每条边务必填 2~6 字动词 `label`（如 `接收`、`调度`、`读写`、`渲染`）直观展示主流程。",
-      "     * `takeaways`：2~4 条精炼的一句话关键不变量、状态边界或阅读要点。",
+      `3. 调用 \`publish_explanation\`（agent="${options.agent}"，\`topic\` 填用户的主题，\`title\` 与 \`summary\` 用清晰人话概括核心结论）：`,
+      "   - `summary` 先用 1 句大白话回答这个模块/流程的核心职责，随后用 2~4 条 `- **简短主题**：一句人话说明` 分条拆解关键环节。",
+      "   - 必须提供**图形优先、极简可读**的结构化 `overview`（禁止写晦涩长段落或顿号串烧）：",
+      "     * `problem`：用 **1 句大白话**说清该代码库、功能或模块的核心职责与要解决的问题。",
+      "     * `design`：用 **2~4 条分点短句**（每条换行并以 `- **主题**：人话说明` 开头）概括整体分层、核心机制或关键设计权衡；具体调用与数据流交给 `diagram` 表达。",
+      "     * `diagram`（**视觉核心，必填**）：4~8 个高层次组件/阶段节点和有向边；每个节点填简短易懂的 `label`、一句话 `detail`（不超过 25 字）和关联章节/步骤的 `stepId`；每条边务必填 2~6 字动词 `label`（如 `接收`、`调度`、`读写`、`渲染`）直观展示主流程。",
+      "     * `takeaways`：2~4 条说人话的一句话关键不变量、状态边界或阅读要点。",
       "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context，并用 `flowAfter` 标明同级执行依赖），讲清：这段代码在流程中做什么、为什么这样设计、与本章总体逻辑的映射关系、如何流转到下一步。",
       CHINESE_NARRATIVE_CONTINUITY_RULES,
       CHINESE_STEP_VISUAL_RULES,
       "   - 所有代码块步骤必须指向仓库中真实存在的精确行号，聚焦最核心的 6~15 个代码块，跳过无关样板与琐碎工具函数。",
-      CHINESE_TECHNICAL_STYLE_RULES,
+      CHINESE_PLAIN_LANGUAGE_RULES,
       "4. 发布成功后用一句话简短确认即可。",
     ].join("\n");
   }
@@ -385,17 +419,18 @@ export function buildTopicExplanationPrompt(options: TopicPromptOptions): string
     "Instructions:",
     "1. Inspect the repository layout, real entry points/triggers, and the core modules relevant to the requested topic in read-only mode (read key files in parallel and use `grep`/`Grep` to trace callers).",
     "2. Map the end-to-end execution chain (entry -> spine dispatcher -> core logic -> helpers -> outputs) before selecting code blocks.",
-    `3. Call \`publish_explanation\` (agent="${options.agent}", set \`topic\` to the user's request, and write a concise \`title\` and \`summary\`):`,
-    "   - Provide a **visual-first, concise** structured `overview` (never write a long wall of prose):",
-    "     * `problem`: 1 crisp sentence (under 25 words) stating what this codebase, feature, or module is responsible for.",
-    "     * `design`: 2-3 short bullet lines (each starting with `- `, under 70 words total) covering core layers and key architectural decisions; express flows in `diagram`, not long paragraphs.",
+    `3. Call \`publish_explanation\` (agent="${options.agent}", set \`topic\` to the user's request, and write a plain-language \`title\` and \`summary\`):`,
+    "   - Write `summary` with one clear lead sentence plus 2-4 `- **Topic**: plain explanation` bullets when covering multiple parts.",
+    "   - Provide a **visual-first, concise** structured `overview` (never write a long wall of prose or jargon-packed run-on sentences):",
+    "     * `problem`: 1 plain-language sentence stating what this codebase, feature, or module is responsible for.",
+    "     * `design`: 2-4 short bullet lines (each starting with `- **Topic**: `) covering core layers and key architectural decisions; express flows in `diagram`.",
     "     * `diagram` (**visual centerpiece, required**): 4-8 high-level component/stage nodes and directed edges; give each node a concise `label`, short `detail` (<= 8 words), and `stepId` linked to a chapter/step, and give every edge a short verb `label` (e.g. `parse`, `schedule`, `dispatch`, `render`).",
-    "     * `takeaways`: 2-4 crisp one-line invariants, boundaries, or key mental-model points.",
+    "     * `takeaways`: 2-4 crisp plain-language invariants, boundaries, or key mental-model points.",
     "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-4 focused core code steps under each (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context and use `flowAfter` for sibling flow dependencies) explaining what the block does, why it is designed that way, how it maps to the overall flow, and what runs next.",
     ENGLISH_NARRATIVE_CONTINUITY_RULES,
     ENGLISH_STEP_VISUAL_RULES,
     "   - Every anchored step must point to real current line ranges; focus on the 6-15 core blocks that carry the mechanism.",
-    "   - Write clear, concise English.",
+    ENGLISH_PLAIN_LANGUAGE_RULES,
     "4. Once published, reply with a one-sentence confirmation.",
   ].join("\n");
 }
@@ -428,10 +463,10 @@ export function buildUpdateWalkthroughPrompt(options: UpdatePromptOptions): stri
       "     * 新提交引入的核心逻辑放入 `addSteps`（写清 `parentId`、`insertAfter` 或通过 `stepOrder` 排好顺序，补齐入口/调用方与 `transition`）。",
       "     * 仅当新提交改变了总体目标、核心架构、关键要点或架构图节点映射（或删除了被架构图引用的步骤）时，才传新的 `overview`；否则省略自动沿用。",
       "     * 若 `inspect_walkthrough_delta` 返回 `strategy: \"rewrite-recommended\"`，允许大范围重组章节与步骤以保持脉络清晰。",
-      "     * 务必填写简洁的 `updateSummary`（1~2 句话说明这次新提交带来了哪些讲解更新）。",
+      "     * **务必写好说人话的 `updateSummary`**：只有 1 项小改动时写 1 句大白话；涉及 2 项以上改动时**必须用 2~4 条 `- **简短主题**：一句人话说明（解决了什么问题、怎么改的）` 分点写出**，严禁用顿号把所有机制串成一句话！",
       CHINESE_NARRATIVE_CONTINUITY_RULES,
       CHINESE_STEP_VISUAL_RULES,
-      CHINESE_TECHNICAL_STYLE_RULES,
+      CHINESE_PLAIN_LANGUAGE_RULES,
       "4. 更新发布成功后用一句话简短确认即可。",
     ].join("\n");
   }
@@ -452,10 +487,10 @@ export function buildUpdateWalkthroughPrompt(options: UpdatePromptOptions): stri
     "     * Put new core code blocks introduced by the new commits in `addSteps` (set `parentId` and `insertAfter`, or pass `stepOrder`).",
     "     * Pass `overview` ONLY if the new commits changed the overall problem, design, takeaways, or diagram links (or if a removed step was referenced by `overview.diagram`).",
     "     * If `inspect_walkthrough_delta` reports `strategy: \"rewrite-recommended\"`, feel free to reorganize chapters so the narrative stays cohesive.",
-    "     * Provide a concise 1-2 sentence `updateSummary` explaining what changed in this revision.",
+    "     * **Write a plain-language `updateSummary`**: for 1 small change, write one clear sentence; for 2+ changes, write 2-4 crisp bullet lines (`- **Short topic**: what problem this solved and how`)—never cram multiple changes into one dense run-on sentence.",
     ENGLISH_NARRATIVE_CONTINUITY_RULES,
     ENGLISH_STEP_VISUAL_RULES,
-    "   - Write clear, concise English.",
+    ENGLISH_PLAIN_LANGUAGE_RULES,
     "4. Once published, reply with a one-sentence confirmation.",
   ].join("\n");
 }

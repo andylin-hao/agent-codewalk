@@ -100,4 +100,10 @@ describe("the portable skill", () => {
     expect(skill).toContain("Incrementally updating an existing walkthrough after new commits");
     expect(skill).toContain("keeping its original `id`");
   });
+
+  it("enforces plain-language explanations without jargon salads or run-on lists", () => {
+    expect(skill).toContain("Plain-language first (no jargon salads or run-on lists)");
+    expect(skill).toContain("Problem and behavior first, internal symbols second");
+    expect(skill).toContain("standalone new commits");
+  });
 });

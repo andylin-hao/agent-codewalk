@@ -24,6 +24,8 @@ type ViewMessage =
   | { readonly type: "showDiff" }
   | { readonly type: "explainBranch" }
   | { readonly type: "explainBranchWithBase" }
+  | { readonly type: "explainCommits" }
+  | { readonly type: "explainNewCommits" }
   | { readonly type: "explainTopic"; readonly topic: string }
   | { readonly type: "updateWalkthrough" }
   | { readonly type: "cancelGeneration" }
@@ -163,6 +165,12 @@ export class WalkthroughViewProvider implements vscode.WebviewViewProvider, vsco
       case "explainBranchWithBase":
         await vscode.commands.executeCommand("agentCodeWalk.explainBranchWithBase");
         break;
+      case "explainCommits":
+        await vscode.commands.executeCommand("agentCodeWalk.explainCommits");
+        break;
+      case "explainNewCommits":
+        await this.player.explainNewCommits();
+        break;
       case "explainTopic":
         await this.player.explainTopic(message.topic);
         break;
@@ -215,6 +223,8 @@ export function parseMessage(value: unknown): ViewMessage {
     type === "showDiff" ||
     type === "explainBranch" ||
     type === "explainBranchWithBase" ||
+    type === "explainCommits" ||
+    type === "explainNewCommits" ||
     type === "updateWalkthrough" ||
     type === "cancelGeneration" ||
     type === "showOverview" ||
@@ -373,6 +383,7 @@ export function html(messages: Messages = messagesFor("en")): string {
     </div>
     <div class="branch-actions">
       <button id="explain-branch" class="primary" type="button">${escapeHtml(messages.explainBranch)}</button>
+      <button id="explain-commits" type="button">${escapeHtml(messages.explainCommits)}</button>
       <button id="choose-base" type="button">${escapeHtml(messages.chooseBase)}</button>
     </div>
     <div class="topic-box">
@@ -416,7 +427,10 @@ export function html(messages: Messages = messagesFor("en")): string {
       <div id="scope-meta" class="scope-meta muted" hidden></div>
       <div id="update-banner" class="update-banner" hidden>
         <span id="update-banner-text" class="update-banner-text"></span>
-        <button id="update-walkthrough" class="primary mini-btn" type="button">${escapeHtml(messages.updateWalkthroughAction)}</button>
+        <div class="update-banner-actions">
+          <button id="explain-new-commits" class="mini-btn" type="button">${escapeHtml(messages.explainNewCommitsOnly)}</button>
+          <button id="update-walkthrough" class="primary mini-btn" type="button">${escapeHtml(messages.updateWalkthroughAction)}</button>
+        </div>
       </div>
       <div class="panel-tabs" role="tablist" aria-label="${escapeHtml(messages.overview)}">
         <button id="tab-overview" type="button" role="tab">${escapeHtml(messages.overviewTab)}</button>
@@ -551,7 +565,7 @@ export function html(messages: Messages = messagesFor("en")): string {
 
       <details id="overview" class="overview">
         <summary>${escapeHtml(messages.overview)}</summary>
-        <p id="summary" class="muted"></p>
+        <div id="summary" class="rich-text muted"></div>
       </details>
 
       <div id="notices"></div>
@@ -634,7 +648,7 @@ function styles(): string {
     .cli-field { display: flex; align-items: center; gap: 4px; min-width: 0; }
     .agent-label { color: var(--vscode-descriptionForeground); white-space: nowrap; }
     .agent-select { flex: 1; min-width: 0; font-size: 1em; padding: 2px 5px; }
-    .branch-actions { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+    .branch-actions { display: grid; grid-template-columns: 1fr auto auto; gap: 5px; }
     .topic-box { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
     .topic-form { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
     .topic-input {
@@ -668,12 +682,13 @@ function styles(): string {
     .header-row h1 { flex: 1; overflow-wrap: anywhere; }
     .scope-meta { font-size: .78em; font-family: var(--vscode-editor-font-family); margin-top: 4px; overflow-wrap: anywhere; }
     .update-banner {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
       margin-top: 7px; padding: 6px 8px; border-radius: 5px; font-size: .82em;
       border: 1px solid var(--vscode-textLink-foreground);
       background: var(--vscode-editorWidget-background, rgba(128, 128, 128, .1));
     }
-    .update-banner-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .update-banner-text { flex: 1 1 130px; min-width: 0; overflow-wrap: anywhere; }
+    .update-banner-actions { display: flex; flex-wrap: wrap; gap: 5px; flex: none; }
     .update-summary-card { border-left: 3px solid var(--vscode-textLink-foreground); }
     .update-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
     .update-rev-pill {
@@ -1218,6 +1233,7 @@ function script(): string {
 
     const send = (type, extra) => vscodeApi.postMessage(Object.assign({ type: type }, extra || {}));
     byId('explain-branch').addEventListener('click', () => send('explainBranch'));
+    byId('explain-commits').addEventListener('click', () => send('explainCommits'));
     byId('choose-base').addEventListener('click', () => send('explainBranchWithBase'));
     byId('topic-form').addEventListener('submit', (event) => {
       event.preventDefault();
@@ -1227,6 +1243,7 @@ function script(): string {
       input.value = '';
       send('explainTopic', { topic: topic });
     });
+    byId('explain-new-commits').addEventListener('click', () => send('explainNewCommits'));
     byId('update-walkthrough').addEventListener('click', () => send('updateWalkthrough'));
     byId('cancel-generation').addEventListener('click', () => send('cancelGeneration'));
     byId('agent-select').addEventListener('change', (event) => {
@@ -1393,7 +1410,7 @@ function script(): string {
       if (!hasSession) return;
 
       text('title', state.title);
-      text('summary', state.summary);
+      renderRichText(byId('summary'), state.summary);
       const kindPill = byId('kind-pill');
       if (state.kind === 'branch') {
         kindPill.hidden = false;
@@ -1409,7 +1426,7 @@ function script(): string {
       if (state.branchScope) {
         const s = state.branchScope;
         scopeMeta.hidden = false;
-        scopeMeta.textContent = s.branch + ' \u2190 ' + s.baseRef +
+        scopeMeta.textContent = s.branch + ' \u2190 ' + formatRefLabel(s.baseRef) +
           '  \u00b7  ' + s.commits.length + ' commits  \u00b7  ' +
           s.changedFileCount + ' files  (+' + s.additions + '/-' + s.deletions + ')';
       } else {
@@ -1451,6 +1468,7 @@ function script(): string {
       }
       const running = Boolean(gen.running);
       byId('explain-branch').disabled = running || !info.isGitRepo;
+      byId('explain-commits').disabled = running || !info.isGitRepo;
       byId('choose-base').disabled = running || !info.isGitRepo;
       byId('topic-input').disabled = running;
       byId('explain-topic').disabled = running;
@@ -1603,6 +1621,14 @@ function script(): string {
       return String(sha || '').slice(0, 7);
     }
 
+    function formatRefLabel(ref) {
+      const value = String(ref || '');
+      if (/^[0-9a-f]{40}(~\\d+)?$/i.test(value)) {
+        return value.slice(0, 7) + value.slice(40);
+      }
+      return value;
+    }
+
     function renderUpdateBanner() {
       const banner = byId('update-banner');
       const avail = state.updateAvailable;
@@ -1619,6 +1645,7 @@ function script(): string {
           ? format(MESSAGES.updateAvailableRebased, headShort)
           : format(MESSAGES.updateAvailableNotice, avail.newCommitCount, headShort)
       );
+      byId('explain-new-commits').disabled = running;
       byId('update-walkthrough').disabled = running;
     }
 

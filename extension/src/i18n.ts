@@ -16,7 +16,10 @@ export interface Messages {
   readonly emptySteps: readonly string[];
   readonly setupPrimary: string;
   readonly explainBranch: string;
+  readonly explainCommits: string;
   readonly chooseBase: string;
+  readonly explainCommitsTitle: string;
+  readonly explainNewCommitsOnly: string;
   readonly explainTopicPlaceholder: string;
   readonly explainTopicAction: string;
   readonly explainTopicTitle: string;
@@ -143,7 +146,10 @@ const english: Messages = {
   ],
   setupPrimary: "Set up agent integrations",
   explainBranch: "Explain current branch",
-  chooseBase: "Choose base…",
+  explainCommits: "Commits…",
+  chooseBase: "Base…",
+  explainCommitsTitle: "Analyzing selected commits and writing walkthrough…",
+  explainNewCommitsOnly: "Explain new commits",
   explainTopicPlaceholder: "Explain codebase flow, feature, or module…",
   explainTopicAction: "Explain",
   explainTopicTitle: "Exploring codebase and writing walkthrough…",
@@ -179,7 +185,7 @@ const english: Messages = {
   generatingTitle: "Analyzing branch diff and writing walkthrough…",
   generatingMetaFiles: "{0} file(s) read",
   generatingMetaTurns: "turn {0}",
-  updateWalkthroughAction: "Update with new commits",
+  updateWalkthroughAction: "Merge update",
   updateWalkthroughTitle: "Inspecting new commits and updating walkthrough…",
   updateAvailableNotice: "{0} new commit(s) since this walkthrough ({1})",
   updateAvailableRebased: "History updated (rebased/amended, now {0})",
@@ -321,7 +327,10 @@ const simplifiedChinese: Messages = {
   ],
   setupPrimary: "配置 Agent 集成",
   explainBranch: "讲解当前分支",
-  chooseBase: "切换基线…",
+  explainCommits: "讲提交…",
+  chooseBase: "基线…",
+  explainCommitsTitle: "正在分析所选新提交并生成讲解…",
+  explainNewCommitsOnly: "只讲新提交",
   explainTopicPlaceholder: "输入想讲解的整体流程、功能、组件或模块…",
   explainTopicAction: "讲解",
   explainTopicTitle: "正在探索代码库并生成流程讲解…",
@@ -357,7 +366,7 @@ const simplifiedChinese: Messages = {
   generatingTitle: "正在分析分支 Diff 并生成脉络讲解…",
   generatingMetaFiles: "已读 {0} 个文件",
   generatingMetaTurns: "第 {0} 轮",
-  updateWalkthroughAction: "基于新提交更新",
+  updateWalkthroughAction: "合并更新",
   updateWalkthroughTitle: "正在分析新提交并增量更新讲解…",
   updateAvailableNotice: "检测到 {0} 个新提交（{1}）",
   updateAvailableRebased: "提交历史已变更（变基/修改提交，当前 {0}）",

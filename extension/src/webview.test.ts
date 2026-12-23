@@ -229,6 +229,7 @@ function createPlayerStub(): {
     startReading: () => record("startReading"),
     returnToCurrentStep: () => record("returnToStep"),
     explainCurrentBranch: () => record("explainBranch"),
+    explainNewCommits: () => record("explainNewCommits"),
     explainTopic: (topic: string) => record(`explainTopic:${topic}`),
     updateActiveWalkthrough: () => record("updateWalkthrough"),
     cancelGeneration: () => {
@@ -309,6 +310,7 @@ describe("WalkthroughViewProvider", () => {
     [{ type: "startReading" }, ["startReading"]],
     [{ type: "returnToStep" }, ["returnToStep"]],
     [{ type: "explainBranch" }, ["explainBranch"]],
+    [{ type: "explainNewCommits" }, ["explainNewCommits"]],
     [{ type: "explainTopic", topic: "scheduler flow" }, ["explainTopic:scheduler flow"]],
     [{ type: "updateWalkthrough" }, ["updateWalkthrough"]],
     [{ type: "cancelGeneration" }, ["cancelGeneration"]],
@@ -342,6 +344,7 @@ describe("WalkthroughViewProvider", () => {
     [{ type: "setup" }, "agentCodeWalk.setup"],
     [{ type: "delete" }, "agentCodeWalk.delete"],
     [{ type: "explainBranchWithBase" }, "agentCodeWalk.explainBranchWithBase"],
+    [{ type: "explainCommits" }, "agentCodeWalk.explainCommits"],
     [{ type: "copySummary" }, "agentCodeWalk.copyReviewSummary"],
   ])("forwards %j to its command", async (message, expected) => {
     const { player } = createPlayerStub();
@@ -403,6 +406,7 @@ describe("html", () => {
       "agent-select",
       "effort-select",
       "explain-branch",
+      "explain-commits",
       "choose-base",
       "topic-form",
       "topic-input",
@@ -417,6 +421,7 @@ describe("html", () => {
       "title",
       "update-banner",
       "update-banner-text",
+      "explain-new-commits",
       "update-walkthrough",
       "overview-panel",
       "update-summary-card",
@@ -483,7 +488,9 @@ describe("html", () => {
     expect(page).toContain("分支决策");
     expect(page).toContain("结构布局");
     expect(page).toContain("交互时序");
-    expect(page).toContain("基于新提交更新");
+    expect(page).toContain("讲提交…");
+    expect(page).toContain("只讲新提交");
+    expect(page).toContain("合并更新");
     expect(page).toContain('"stepCounter":"第 {0} 步，共 {1} 步"');
   });
 

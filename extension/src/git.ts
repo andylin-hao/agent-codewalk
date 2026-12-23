@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import type {
   BranchCommit,
   BranchInfo,
+  RecentCommit,
   Walkthrough,
   WalkthroughUpdateAvailability,
 } from "./types.js";
@@ -180,6 +181,43 @@ export async function inspectWalkthroughUpdates(
     rebased,
     dirtyFileCount,
   };
+}
+
+/**
+ * Lists recent commits on the current branch so the user can choose a single latest
+ * commit or a commit range ending at `HEAD` to explain standalone.
+ */
+export async function listRecentCommits(
+  workspaceRoot: string,
+  limit = 15,
+  run: GitRunner = defaultGitRunner,
+): Promise<RecentCommit[]> {
+  const capped = Math.max(1, Math.min(50, Math.floor(limit)));
+  const output = await gitText(
+    run,
+    ["log", "-n", String(capped), "--format=%H%x1f%h%x1f%P%x1f%s"],
+    workspaceRoot,
+  );
+  if (output === undefined) {
+    return [];
+  }
+  const commits: RecentCommit[] = [];
+  for (const line of output.split("\n")) {
+    const parts = line.split("\u001f");
+    const fullSha = parts[0]?.trim() ?? "";
+    const sha = parts[1]?.trim() ?? "";
+    const parents = parts[2]?.trim() ?? "";
+    const subject = parts.slice(3).join("\u001f").trim();
+    if (fullSha.length > 0 && sha.length > 0 && subject.length > 0) {
+      commits.push({
+        fullSha,
+        sha,
+        subject,
+        hasParent: parents.length > 0,
+      });
+    }
+  }
+  return commits;
 }
 
 async function isCommitAncestor(

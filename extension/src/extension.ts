@@ -91,6 +91,9 @@ export function activate(context: vscode.ExtensionContext): void {
     command("agentCodeWalk.explainBranchWithBase", async () => {
       await explainBranchWithBase(player, output);
     }),
+    command("agentCodeWalk.explainCommits", async () => {
+      await explainCommitsPrompt(player, output);
+    }),
     command("agentCodeWalk.explainTopic", async () => {
       await explainTopicPrompt(player, output);
     }),
@@ -264,6 +267,110 @@ export async function explainBranchWithBase(
     includeWorkingTree: pickedBase.includeWorkingTree,
     style: pickedStyle.style,
   });
+}
+
+/** Lets the reader pick recent commits (or commits since the active walkthrough) to explain standalone. */
+export async function explainCommitsPrompt(
+  player: WalkthroughPlayer,
+  output: vscode.LogOutputChannel,
+): Promise<void> {
+  const language = effectiveLanguage();
+  const chinese = language.toLowerCase().startsWith("zh");
+  const info = await player.refreshBranchInfo();
+  if (!info.isGitRepo) {
+    await vscode.window.showInformationMessage(messagesFor(language).noGitRepo);
+    return;
+  }
+
+  const commits = await player.listRecentCommits(15);
+  const updateAvailable = player.getState().updateAvailable;
+  const picks: BasePick[] = [];
+
+  if (updateAvailable !== undefined) {
+    const oldShort = updateAvailable.previousHeadCommit.slice(0, 7);
+    const headShort = updateAvailable.currentHeadCommit.slice(0, 7);
+    const latestSubject = updateAvailable.commits[0]?.subject;
+    picks.push({
+      label: chinese
+        ? `仅讲解上次讲解之后的 ${String(updateAvailable.newCommitCount)} 个新提交`
+        : `Explain only the ${String(updateAvailable.newCommitCount)} new commit(s) since active walkthrough`,
+      description: `${oldShort}..${headShort}${latestSubject === undefined ? "" : ` · ${latestSubject}`}`,
+      baseRef: updateAvailable.previousHeadCommit,
+      includeWorkingTree: false,
+    });
+  }
+
+  const headCommit = commits[0];
+  if (headCommit?.hasParent === true) {
+    picks.push({
+      label: chinese ? `最近 1 个提交 (${headCommit.sha})` : `Latest commit (${headCommit.sha})`,
+      description: headCommit.subject,
+      baseRef: "HEAD~1",
+      includeWorkingTree: false,
+    });
+  }
+
+  for (const count of [2, 3]) {
+    const oldest = commits[count - 1];
+    if (oldest?.hasParent === true && headCommit !== undefined) {
+      picks.push({
+        label: chinese
+          ? `最近 ${String(count)} 个提交 (${oldest.sha}..${headCommit.sha})`
+          : `Latest ${String(count)} commits (${oldest.sha}..${headCommit.sha})`,
+        description: headCommit.subject,
+        baseRef: `HEAD~${String(count)}`,
+        includeWorkingTree: false,
+      });
+    }
+  }
+
+  for (let index = 3; index < commits.length; index += 1) {
+    const commit = commits[index];
+    if (commit?.hasParent !== true) {
+      continue;
+    }
+    const count = index + 1;
+    picks.push({
+      label: chinese
+        ? `从 ${commit.sha} 到 HEAD（共 ${String(count)} 个提交）`
+        : `From ${commit.sha} through HEAD (${String(count)} commits)`,
+      description: commit.subject,
+      baseRef: `${commit.fullSha}~1`,
+      includeWorkingTree: false,
+    });
+  }
+
+  if (info.dirtyFileCount > 0) {
+    picks.push({
+      label: chinese
+        ? `仅讲解当前工作区未提交改动（${String(info.dirtyFileCount)} 个文件）`
+        : `Uncommitted workspace changes only (${String(info.dirtyFileCount)} files)`,
+      description: "HEAD vs working tree",
+      baseRef: "HEAD",
+      includeWorkingTree: true,
+    });
+  }
+
+  if (picks.length === 0) {
+    await vscode.window.showInformationMessage(
+      chinese
+        ? "当前仓库还没有可对比的新提交（需要至少 2 个提交或未提交改动）。"
+        : "There are no comparable commits yet (need at least two commits or uncommitted edits).",
+    );
+    return;
+  }
+
+  const picked = await vscode.window.showQuickPick<BasePick>(picks, {
+    title: chinese ? "单独讲解新提交" : "Explain New Commits",
+    placeHolder: chinese
+      ? "选择要单独讲解的新提交范围（仅讲所选提交，不影响已有讲解）"
+      : "Pick which new commits to explain in a standalone walkthrough",
+  });
+  if (picked?.baseRef === undefined) {
+    return;
+  }
+  await reveal(output, VIEW_FOCUS_COMMANDS);
+  await player.explainNewCommits(picked.baseRef, picked.includeWorkingTree);
 }
 
 /** Prompts for a codebase flow, feature, or module topic and starts an explanation walkthrough. */

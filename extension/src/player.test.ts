@@ -1339,6 +1339,114 @@ describe("WalkthroughPlayer", () => {
 
     updatePlayer.dispose();
   });
+
+  it("explains new commits standalone without merging into the previous walkthrough", async () => {
+    const v1 = buildWalkthrough(
+      workspace.workspaceRoot,
+      [
+        buildStep({
+          id: "ready",
+          path: "src/lib.rs",
+          startLine: 1,
+          endLine: 3,
+          text: "pub fn ready() -> bool {\n    true\n}",
+          explanation: "- **统一状态**：用显式状态避免并发冲突。",
+        }),
+      ],
+      {
+        id: "branch-v1",
+        kind: "branch",
+        branchScope: {
+          branch: "feat/ready",
+          baseRef: "main",
+          mergeBase: "0000000",
+          headCommit: "1111111",
+          includeWorkingTree: true,
+          commits: [],
+          changedFileCount: 1,
+          additions: 3,
+          deletions: 0,
+        },
+      },
+    );
+    await writeSession(workspace.dataDirectory, workspace.workspaceRoot, v1);
+
+    const calls: unknown[] = [];
+    const commitsPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectBranch: () =>
+          Promise.resolve({
+            isGitRepo: true,
+            branch: "feat/ready",
+            headCommit: "2222222",
+            defaultBaseRef: "main",
+            baseCandidates: ["main", "HEAD~1", "HEAD"],
+            dirtyFileCount: 0,
+          }),
+        inspectUpdates: (_root, wt) =>
+          Promise.resolve(
+            wt.id === "branch-v1"
+              ? {
+                  walkthroughId: "branch-v1",
+                  previousHeadCommit: "1111111",
+                  currentHeadCommit: "2222222",
+                  newCommitCount: 1,
+                  commits: [{ sha: "2222222", subject: "feat: standalone commit" }],
+                  rebased: false,
+                  dirtyFileCount: 0,
+                }
+              : undefined,
+          ),
+        listCommits: () =>
+          Promise.resolve([
+            {
+              fullSha: "2222222222222222222222222222222222222222",
+              sha: "2222222",
+              subject: "feat: standalone commit",
+              hasParent: true,
+            },
+          ]),
+        runBranch: async (_root, options) => {
+          calls.push({
+            baseRef: options.baseRef,
+            includeWorkingTree: options.includeWorkingTree,
+            commitsOnly: options.commitsOnly,
+          });
+          const created = buildWalkthrough(
+            workspace.workspaceRoot,
+            [
+              buildStep({
+                id: "new-only",
+                path: "src/lib.rs",
+                startLine: 1,
+                endLine: 3,
+                text: "pub fn ready() -> bool {\n    true\n}",
+              }),
+            ],
+            { id: "commits-standalone", kind: "branch" },
+          );
+          await writeSession(workspace.dataDirectory, workspace.workspaceRoot, created);
+          return { agent: "antigravity", text: "Published." };
+        },
+      },
+    );
+
+    await commitsPlayer.openLatest();
+    expect(commitsPlayer.getState().steps[0]?.excerpt).toBe("统一状态：用显式状态避免并发冲突。");
+    expect(await commitsPlayer.listRecentCommits(5)).toHaveLength(1);
+
+    await commitsPlayer.explainNewCommits();
+    expect(calls).toEqual([
+      { baseRef: "1111111", includeWorkingTree: false, commitsOnly: true },
+    ]);
+    expect(commitsPlayer.getState().activeSessionId).toBe("commits-standalone");
+    commitsPlayer.dispose();
+  });
 });
 
 describe("groupByFile", () => {
