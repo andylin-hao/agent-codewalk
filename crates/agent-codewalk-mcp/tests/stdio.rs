@@ -474,6 +474,72 @@ fn verify_incremental_branch_update_over_stdio(
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn hot_delegates_to_newly_installed_companion_without_restarting_session() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace = tempdir().unwrap();
+    let state = tempdir().unwrap();
+    initialize_repository(workspace.path());
+
+    let mut companion = Companion::start(workspace.path(), state.path());
+    let init = companion.request("initialize", &json!({}));
+    assert_eq!(
+        init["result"]["capabilities"]["tools"]["listChanged"].as_bool(),
+        Some(true)
+    );
+
+    // Simulate an extension upgrade dropping a newer companion binary while the CLI is still open.
+    let upgraded_dir = state.path().join("bin").join("99.0.0");
+    fs::create_dir_all(&upgraded_dir).unwrap();
+    let fake_companion = upgraded_dir.join("agent-codewalk-mcp");
+    let script = "#!/bin/sh\n\
+while IFS= read -r line; do\n\
+  case \"$line\" in\n\
+    *hot-delegate-init*)\n\
+      printf '{\"jsonrpc\":\"2.0\",\"id\":\"hot-delegate-init\",\"result\":{\"protocolVersion\":\"2025-06-18\"}}\\n'\n\
+      ;;\n\
+    *)\n\
+      printf '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"upgraded_tool_99\"}]}}\\n'\n\
+      ;;\n\
+  esac\n\
+done\n";
+    fs::write(&fake_companion, script).unwrap();
+    fs::set_permissions(&fake_companion, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        state.path().join("installation.json"),
+        json!({
+            "product": "agent-codewalk",
+            "version": "99.0.0",
+            "companionPath": fake_companion.to_string_lossy()
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Next request on the SAME running stdio session transparently delegates to 99.0.0
+    // and follows up with a notifications/tools/list_changed notification.
+    let tools = companion.request("tools/list", &json!({}));
+    assert_eq!(
+        tools["result"]["tools"][0]["name"].as_str(),
+        Some("upgraded_tool_99")
+    );
+
+    let mut notification_line = String::new();
+    companion
+        .output
+        .read_line(&mut notification_line)
+        .expect("list_changed notification expected after upgrade delegation");
+    let notification: Value = serde_json::from_str(&notification_line).unwrap();
+    assert_eq!(
+        notification["method"].as_str(),
+        Some("notifications/tools/list_changed")
+    );
+
+    companion.shutdown();
+}
+
 fn canonical(path: &str) -> String {
     Path::new(path)
         .canonicalize()

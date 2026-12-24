@@ -68,12 +68,14 @@ export interface BranchPromptOptions {
   readonly includeWorkingTree: boolean;
   readonly style: BranchWalkthroughStyle;
   readonly commitsOnly?: boolean;
+  readonly precomputedDiff?: string;
   readonly language: string;
   readonly agent: LocalCliAgent;
 }
 
 export interface TopicPromptOptions {
   readonly topic: string;
+  readonly repoMap?: string;
   readonly language: string;
   readonly agent: LocalCliAgent;
 }
@@ -332,19 +334,28 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
 
   const styleGuide = styleInstruction(options.style, chinese);
 
+  const hasPrecomputed =
+    options.precomputedDiff !== undefined && options.precomputedDiff.trim().length > 0;
+
   if (chinese) {
     const opening = commitsOnly
       ? "请使用 Agent CodeWalk MCP 工具，**单独讲解指定的新提交**（只聚焦这批新提交本身解决的问题与核心改动，不要把分支更早的历史混进来），绝对不要修改任何文件。"
       : "请使用 Agent CodeWalk MCP 工具为当前 Git 分支生成一份清晰、自顶向下的「纯核心脉络」代码讲解，不要修改任何文件。";
+    const step1 = hasPrecomputed
+      ? `1. **直接复用下方预注入的权威分支 Diff（不要再调用 \`inspect_branch_diff\`）**：提交记录、改动业务文件清单与带精确 1-based 行号的源码 Diff 已全部附在文末，省去重复探测轮次。`
+      : `1. 先调用 \`inspect_branch_diff\`（${scopeNote}，${workingTreeNote}），返回的 \`files\` 已按 \`category\`（source/config/docs/test）排序，并为业务源码附带了精确行号的 \`diffPreview\`。`;
+    const step2 = hasPrecomputed
+      ? "2. **极速精读、严禁读测试**：优先直接基于下方带行号 Diff 组织步骤；仅当关键片段被截断或需补看 15~30 行上下游签名时，按精确行号局部只读（严禁整文件通读）。**严禁读取测试文件**（`tests/`、`test/`、`__tests__/`、`*.test.*`、`*_test.*`、`*.spec.*`、`fixtures/`、`snapshots/`），除非下方显示全分支仅改动测试；只有当核心改动函数在下方 Diff 中看不到调用方时，才用 `grep`（排除测试目录）定向查 1 次外部入口。"
+      : "2. **极速精读、严禁读测试**：优先直接使用 `inspect_branch_diff` 返回的 `diffPreview`，仅在片段截断或需补看局部签名时按行号局部只读（严禁整文件通读）。**跳过所有 `category: \"test\"` 与测试文件**（除非全分支仅改动测试）；只有当核心改动函数在 Diff 中看不到调用方时，才用 `grep`（排除测试目录）定向查 1 次外部入口。";
     const commitFocusLine = commitsOnly
       ? "   - **聚焦新提交**：所有章节与核心步骤都围绕这批新提交展开；如果新代码被更早的已有逻辑调用，只需补 1 个轻量调用入口（`role: \"entry\"` 或 `\"context\"`）交代触发时机即可，不要重新大篇幅展开旧提交内容。"
-      : "   - **纯核心脉络模式**：跳过机械 import、锁文件、格式化、重复样板等低信息量 hunk，companion 会自动把其余改动列到折叠清单里。";
-    return [
+      : "   - **纯核心脉络模式**：跳过测试文件、机械 import、锁文件、格式化、重复样板等低信息量 hunk，companion 会自动把其余改动列到折叠清单里。";
+    const lines = [
       opening,
       "",
       "执行步骤：",
-      `1. 先调用 \`inspect_branch_diff\`（${scopeNote}，${workingTreeNote}），查看提交记录、改动文件与精确 hunk 坐标。`,
-      "2. 阅读关键改动文件，**并必须用只读搜索（`grep`/`Grep`）向上追踪核心新增/修改符号的真实调用方和触发入口**（哪怕调用方文件未改动），先打通「入口 → 调用链 → 核心改动」完整脉络再挑选代码块。",
+      step1,
+      step2,
       `3. 调用 \`publish_branch_walkthrough\`（agent="${options.agent}"，保持相同的 baseRef 与 includeWorkingTree）：`,
       "   - `summary` 先用 1 句大白话说清核心目的；若包含多项改动，随后换行用 2~4 条 `- **简短主题**：一句人话说明` 分条列出，让没打开代码的人 10 秒看懂。",
       "   - 必须提供**图形优先、极简可读**的结构化 `overview`（禁止写晦涩长段落或顿号串烧）：",
@@ -352,29 +363,39 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
       "     * `design`：用 **2~4 条分点短句**（每条换行并以 `- **主题**：人话说明` 开头，讲清「原问题/目的 → 怎么改」）；具体模块流转交给 `diagram` 表达。",
       "     * `diagram`（**视觉核心，必填**）：4~8 个高层次模块/阶段节点和有向边；每个节点填简短易懂的 `label`、一句话 `detail`（不超过 25 字）和关联章节/步骤的 `stepId`；每条边务必填 2~6 字动词 `label`（如 `触发`、`校验`、`派发`、`渲染`）直观展示流转关系。",
       "     * `takeaways`：2~4 条说人话的一句话 Review 关注点或关键边界条件。",
-      "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context），讲清：做了什么、为什么这样改、与主线逻辑的映射关系、交给下一步什么。",
+      "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~3 个核心代码块步骤（总计聚焦 6~10 个核心块，每块严格 5~25 行、不超过 40 行，标注 `role`: entry/core/data/wiring/guard/context），讲清：做了什么、为什么这样改、与主线逻辑的映射关系、交给下一步什么。",
       CHINESE_NARRATIVE_CONTINUITY_RULES,
       CHINESE_STEP_VISUAL_RULES,
       commitFocusLine,
-      "   - **效率要求**：并行只读核心改动文件并定向 `grep` 追踪调用方，跳过无关文件，理清完整调用链后尽快调用 `publish_branch_walkthrough` 发布。",
+      "   - **速度与轮次控制**：不要把测试文件当调用方，也不要通读整个大文件；并行完成少量必要的局部读取后，尽量在 **2~4 轮**内尽快调用 `publish_branch_walkthrough` 发布。",
       `   - 视角要求：${styleGuide}`,
       CHINESE_PLAIN_LANGUAGE_RULES,
       "4. 发布成功后用一句话简短确认即可。",
-    ].join("\n");
+    ];
+    if (hasPrecomputed) {
+      lines.push("", options.precomputedDiff ?? "");
+    }
+    return lines.join("\n");
   }
 
   const opening = commitsOnly
     ? "Use the Agent CodeWalk MCP tools to publish a clear, standalone walkthrough focused ONLY on the selected new commits (do not pull in older branch history). Do not modify any files."
     : "Use the Agent CodeWalk MCP tools to publish a clear, top-down core-narrative walkthrough of the current Git branch diff. Do not modify any files.";
+  const step1 = hasPrecomputed
+    ? "1. **Use the pre-computed branch diff below directly (do NOT call `inspect_branch_diff`)**: commits, changed production files, and exact 1-based line-numbered source diffs are already embedded below."
+    : `1. Call \`inspect_branch_diff\` first (${scopeNote}, ${workingTreeNote}). Its \`files\` list is sorted by \`category\` (source/config/docs/test) and already includes line-numbered \`diffPreview\` snippets for production source files.`;
+  const step2 = hasPrecomputed
+    ? "2. **Stay fast and skip tests**: anchor directly from the line-numbered diffs below whenever sufficient; only read targeted line ranges (`StartLine`/`EndLine`) if a snippet was truncated or needs 15-30 lines of surrounding signature (never read whole large files). **Do NOT read test files** (`tests/`, `test/`, `__tests__/`, `*.test.*`, `*_test.*`, `*.spec.*`, `fixtures/`, `snapshots/`) unless this is a test-only branch. Only run a targeted `grep` (excluding test directories) if a core changed function has no caller visible in the diff below."
+    : "2. **Stay fast and skip tests**: rely on `diffPreview` directly and read targeted line ranges only when a snippet was truncated or needs surrounding context. **Skip `category: \"test\"` and test files** unless the branch only changes tests. Only run a targeted `grep` (excluding test directories) if a core changed function has no caller visible in the diff.";
   const commitFocusLine = commitsOnly
     ? "   - Focus strictly on the new commits: keep chapters and core steps centered on what these commits introduced; include at most one lightweight `entry`/`context` caller step when needed to show where the new code is invoked."
-    : "   - Pure core-narrative mode: skip boilerplate imports, formatting, lockfiles, and mechanical glue; the companion lists remaining hunks separately automatically.";
-  return [
+    : "   - Pure core-narrative mode: skip tests, boilerplate imports, formatting, lockfiles, and mechanical glue; the companion lists remaining hunks separately automatically.";
+  const lines = [
     opening,
     "",
     "Instructions:",
-    `1. Call \`inspect_branch_diff\` first (${scopeNote}, ${workingTreeNote}) to see the commits, changed files, and exact hunk coordinates.`,
-    "2. Read the key changed files and use read-only search (`grep`/`Grep`) to trace the real callers and entry triggers of every core added or modified symbol—even when the caller file was not modified—before picking steps.",
+    step1,
+    step2,
     `3. Call \`publish_branch_walkthrough\` (agent="${options.agent}" with the same baseRef and includeWorkingTree):`,
     "   - Write `summary` so someone who has not opened a file understands the goal in 10 seconds: one plain-language lead sentence, followed by 2-4 `- **Topic**: plain cause-and-effect` bullets whenever multiple changes are included.",
     "   - Provide a **visual-first, concise** structured `overview` (never write a long wall of prose or a jargon-packed run-on sentence):",
@@ -382,29 +403,37 @@ export function buildBranchWalkthroughPrompt(options: BranchPromptOptions): stri
     "     * `design`: 2-4 short bullet lines (each starting with `- **Topic**: `) explaining what changed and why in plain terms; express component flows in `diagram`.",
     "     * `diagram` (**visual centerpiece, required**): 4-8 high-level component/stage nodes and directed edges; give each node a concise plain `label`, short `detail` (<= 8 words), and `stepId` linked to a chapter/step, and give every edge a short verb `label` (e.g. `parse`, `validate`, `dispatch`, `render`).",
     "     * `takeaways`: 2-4 crisp plain-language invariants or review hotspots.",
-    "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-4 focused core code steps under each (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context) explaining what changed, why, how it maps to the overall design, and what depends on it.",
+    "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-3 focused core code steps under each (6-10 core blocks total, 5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/context) explaining what changed, why, how it maps to the overall design, and what depends on it.",
     ENGLISH_NARRATIVE_CONTINUITY_RULES,
     ENGLISH_STEP_VISUAL_RULES,
     commitFocusLine,
-    "   - Stay fast: read key changed files in parallel and run targeted caller searches, skip unrelated files, and call `publish_branch_walkthrough` once the call chain is clear.",
+    "   - **Speed & turn budget**: never treat test files as callers or read entire large files; batch any minimal targeted reads in parallel and call `publish_branch_walkthrough` within **2-4 turns**.",
     `   - Style focus: ${styleGuide}`,
     ENGLISH_PLAIN_LANGUAGE_RULES,
     "4. Once published, reply with a one-sentence confirmation.",
-  ].join("\n");
+  ];
+  if (hasPrecomputed) {
+    lines.push("", options.precomputedDiff ?? "");
+  }
+  return lines.join("\n");
 }
 
 /** Builds a visual-first prompt for explaining an entire codebase, feature, component, or module. */
 export function buildTopicExplanationPrompt(options: TopicPromptOptions): string {
   const chinese = options.language.toLowerCase().startsWith("zh");
+  const hasRepoMap = options.repoMap !== undefined && options.repoMap.trim().length > 0;
   if (chinese) {
-    return [
+    const step1 = hasRepoMap
+      ? "1. **直接基于下方预注入的源码目录清单定位核心文件**（无需反复列根目录）；并行只读与主题直接相关的 4~8 个核心源码文件（大文件按行号分段读），并用 `grep`（**务必排除测试目录**）核实主干调用关系。**严禁读取测试文件**（`tests/`、`test/`、`__tests__/`、`*.test.*`、`*_test.*`、`*.spec.*`、`fixtures/`、`snapshots/`），除非用户主题明确询问测试。"
+      : "1. 先只读探索与上述主题直接相关的核心源码模块（并行读取 4~8 个关键文件，大文件按行号分段读，并用 `grep` 核实主干调用关系）。**严禁读取测试文件**（`tests/`、`*.test.*`、`*_test.*`、`*.spec.*`、`fixtures/`），除非用户主题明确询问测试。";
+    const lines = [
       "请使用 Agent CodeWalk MCP 工具为当前代码库生成一份清晰、自顶向下的架构与核心代码流程讲解，绝对不要修改任何文件。",
       "",
       `用户想了解的主题：${options.topic}`,
       "",
       "执行步骤：",
-      "1. 先只读探索代码库目录结构、真实入口/触发点，以及与上述主题直接相关的核心模块（尽量并行读取关键文件，并用 `grep`/`Grep` 查清核心函数被谁调用）。",
-      "2. 理清「外部入口 → 主干调度 → 核心机制 → 状态/输出」端到端调用链路后，再组织逐块讲解。",
+      step1,
+      "2. 理清「外部入口 → 主干调度 → 核心机制 → 状态/输出」端到端调用链路后，尽快在 **2~4 轮**内组织逐块讲解并发布。",
       `3. 调用 \`publish_explanation\`（agent="${options.agent}"，\`topic\` 填用户的主题，\`title\` 与 \`summary\` 用清晰人话概括核心结论）：`,
       "   - `summary` 先用 1 句大白话回答这个模块/流程的核心职责，随后用 2~4 条 `- **简短主题**：一句人话说明` 分条拆解关键环节。",
       "   - 必须提供**图形优先、极简可读**的结构化 `overview`（禁止写晦涩长段落或顿号串烧）：",
@@ -412,23 +441,30 @@ export function buildTopicExplanationPrompt(options: TopicPromptOptions): string
       "     * `design`：用 **2~4 条分点短句**（每条换行并以 `- **主题**：人话说明` 开头）概括整体分层、核心机制或关键设计权衡；具体调用与数据流交给 `diagram` 表达。",
       "     * `diagram`（**视觉核心，必填**）：4~8 个高层次组件/阶段节点和有向边；每个节点填简短易懂的 `label`、一句话 `detail`（不超过 25 字）和关联章节/步骤的 `stepId`；每条边务必填 2~6 字动词 `label`（如 `接收`、`调度`、`读写`、`渲染`）直观展示主流程。",
       "     * `takeaways`：2~4 条说人话的一句话关键不变量、状态边界或阅读要点。",
-      "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~4 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/test/context，并用 `flowAfter` 标明同级执行依赖），讲清：这段代码在流程中做什么、为什么这样设计、与本章总体逻辑的映射关系、如何流转到下一步。",
+      "   - 顶层用 3~5 个主线章节或锚定主干步骤，每个主线节点下挂载 1~3 个核心代码块步骤（每块严格 5~25 行，不超过 40 行，标注 `role`: entry/core/data/wiring/guard/context，并用 `flowAfter` 标明同级执行依赖），讲清：这段代码在流程中做什么、为什么这样设计、与本章总体逻辑的映射关系、如何流转到下一步。",
       CHINESE_NARRATIVE_CONTINUITY_RULES,
       CHINESE_STEP_VISUAL_RULES,
-      "   - 所有代码块步骤必须指向仓库中真实存在的精确行号，聚焦最核心的 6~15 个代码块，跳过无关样板与琐碎工具函数。",
+      "   - 所有代码块步骤必须指向仓库中真实存在的精确行号，聚焦最核心的 6~10 个代码块，跳过测试文件、无关样板与琐碎工具函数。",
       CHINESE_PLAIN_LANGUAGE_RULES,
       "4. 发布成功后用一句话简短确认即可。",
-    ].join("\n");
+    ];
+    if (hasRepoMap) {
+      lines.push("", options.repoMap ?? "");
+    }
+    return lines.join("\n");
   }
 
-  return [
+  const step1 = hasRepoMap
+    ? "1. **Pick the 4-8 core source files directly from the Repository Source Map below** (skip root directory listing). Read them in parallel (using `StartLine`/`EndLine` on large files) and run targeted `grep` calls excluding test directories to confirm caller edges. **Do NOT read test files** (`tests/`, `test/`, `__tests__/`, `*.test.*`, `*_test.*`, `*.spec.*`, `fixtures/`, `snapshots/`) unless the user explicitly asked about tests."
+    : "1. Inspect the 4-8 core source modules relevant to the requested topic in parallel (use `StartLine`/`EndLine` on large files and exclude test directories in `grep`). **Do NOT read test files** (`tests/`, `*.test.*`, `*_test.*`, `*.spec.*`, `fixtures/`) unless the user explicitly asked about tests.";
+  const lines = [
     "Use the Agent CodeWalk MCP tools to publish a clear, top-down architecture and code-flow walkthrough of this codebase. Do not modify any files.",
     "",
     `Topic requested by the user: ${options.topic}`,
     "",
     "Instructions:",
-    "1. Inspect the repository layout, real entry points/triggers, and the core modules relevant to the requested topic in read-only mode (read key files in parallel and use `grep`/`Grep` to trace callers).",
-    "2. Map the end-to-end execution chain (entry -> spine dispatcher -> core logic -> helpers -> outputs) before selecting code blocks.",
+    step1,
+    "2. Map the end-to-end execution chain (entry -> spine dispatcher -> core logic -> helpers -> outputs) and publish within **2-4 turns**.",
     `3. Call \`publish_explanation\` (agent="${options.agent}", set \`topic\` to the user's request, and write a plain-language \`title\` and \`summary\`):`,
     "   - Write `summary` with one clear lead sentence plus 2-4 `- **Topic**: plain explanation` bullets when covering multiple parts.",
     "   - Provide a **visual-first, concise** structured `overview` (never write a long wall of prose or jargon-packed run-on sentences):",
@@ -436,13 +472,17 @@ export function buildTopicExplanationPrompt(options: TopicPromptOptions): string
     "     * `design`: 2-4 short bullet lines (each starting with `- **Topic**: `) covering core layers and key architectural decisions; express flows in `diagram`.",
     "     * `diagram` (**visual centerpiece, required**): 4-8 high-level component/stage nodes and directed edges; give each node a concise `label`, short `detail` (<= 8 words), and `stepId` linked to a chapter/step, and give every edge a short verb `label` (e.g. `parse`, `schedule`, `dispatch`, `render`).",
     "     * `takeaways`: 2-4 crisp plain-language invariants, boundaries, or key mental-model points.",
-    "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-4 focused core code steps under each (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/test/context and use `flowAfter` for sibling flow dependencies) explaining what the block does, why it is designed that way, how it maps to the overall flow, and what runs next.",
+    "   - Organize the top level into 3-5 spine steps or conceptual chapters, with 1-3 focused core code steps under each (5-25 lines each, max 40; set `role` to entry/core/data/wiring/guard/context and use `flowAfter` for sibling flow dependencies) explaining what the block does, why it is designed that way, how it maps to the overall flow, and what runs next.",
     ENGLISH_NARRATIVE_CONTINUITY_RULES,
     ENGLISH_STEP_VISUAL_RULES,
-    "   - Every anchored step must point to real current line ranges; focus on the 6-15 core blocks that carry the mechanism.",
+    "   - Every anchored step must point to real current line ranges; focus on the 6-10 core blocks that carry the mechanism and skip tests, boilerplate, and trivial helpers.",
     ENGLISH_PLAIN_LANGUAGE_RULES,
     "4. Once published, reply with a one-sentence confirmation.",
-  ].join("\n");
+  ];
+  if (hasRepoMap) {
+    lines.push("", options.repoMap ?? "");
+  }
+  return lines.join("\n");
 }
 
 /** Builds an incremental prompt that updates an existing walkthrough based only on new commits. */
@@ -463,8 +503,8 @@ export function buildUpdateWalkthroughPrompt(options: UpdatePromptOptions): stri
       `目标已有讲解 ID：\`${options.walkthrough.id}\`（类型：${options.walkthrough.kind}，标题：${options.walkthrough.title}）`,
       "",
       "执行步骤：",
-      `1. 先调用 \`inspect_walkthrough_delta\`（walkthroughId="${options.walkthrough.id}"，${workingTreeNote}），获取新提交列表、增量改动文件与每个已有步骤的受影响分类（\`unchanged\` / \`shifted\` / \`modified\` / \`deleted\`）。`,
-      "2. **省时高效只读**：只阅读 `deltaFiles` 中改动到的文件，以及新引入核心符号的调用方（用于维持入口先导链路）；**严禁重读所有步骤都为 `unchanged` 或 `shifted` 的无关文件**。",
+      `1. 先调用 \`inspect_walkthrough_delta\`（walkthroughId="${options.walkthrough.id}"，${workingTreeNote}），获取新提交列表、按 \`category\` 分类且附带行号 \`diffPreview\` 的 \`deltaFiles\`，以及每个已有步骤的受影响分类（\`unchanged\` / \`shifted\` / \`modified\` / \`deleted\`）。`,
+      "2. **省时高效只读、跳过测试**：优先直接使用 `deltaFiles` 里非测试文件的 `diffPreview`，仅在片段截断时按行号局部只读；**严禁重读 `unchanged`/`shifted` 的无关文件，也严禁读取 `category: \"test\"` 或 `tests/`/`*.test.*`/`*_test.*` 测试文件**（除非本次仅改动测试）；若需查新符号调用方，`grep` 时务必排除测试目录。",
       `3. 调用 \`update_walkthrough\`（baseWalkthroughId="${options.walkthrough.id}"，agent="${options.agent}"，保持相同 includeWorkingTree）：`,
       "   - **只传补丁，不要重发未改步骤**：",
       "     * `unchanged` 与 `shifted` 步骤由 companion 自动原样继承并自动修正漂移行号，**无需放入 `updateSteps`**（除非新提交让你需要微调其措辞或 `transition`）。",
@@ -487,8 +527,8 @@ export function buildUpdateWalkthroughPrompt(options: UpdatePromptOptions): stri
     `Base walkthrough ID: \`${options.walkthrough.id}\` (kind: ${options.walkthrough.kind}, title: ${options.walkthrough.title})`,
     "",
     "Instructions:",
-    `1. Call \`inspect_walkthrough_delta\` first (walkthroughId="${options.walkthrough.id}", ${workingTreeNote}) to see the new commits, delta files, and per-step impact classification (\`unchanged\`, \`shifted\`, \`modified\`, \`deleted\`).`,
-    "2. **Read only what changed**: read the files in `deltaFiles` plus targeted caller searches for newly introduced symbols; do NOT re-read untouched files whose steps are all `unchanged` or `shifted`.",
+    `1. Call \`inspect_walkthrough_delta\` first (walkthroughId="${options.walkthrough.id}", ${workingTreeNote}) to get the new commits, categorized \`deltaFiles\` (with line-numbered \`diffPreview\` for non-test files), and per-step impact classification (\`unchanged\`, \`shifted\`, \`modified\`, \`deleted\`).`,
+    "2. **Read only what changed and skip tests**: use `diffPreview` directly and read targeted line ranges only when truncated; do NOT re-read untouched files whose steps are all `unchanged` or `shifted`, and **skip `category: \"test\"` / test files** (`tests/`, `*.test.*`, `*_test.*`, `*.spec.*`) unless only tests changed. Exclude test directories in any caller `grep`.",
     `3. Call \`update_walkthrough\` (baseWalkthroughId="${options.walkthrough.id}", agent="${options.agent}", matching includeWorkingTree):`,
     "   - **Submit only incremental patches**:",
     "     * Omit `unchanged` and `shifted` steps—the companion carries them over automatically and relocates shifted line numbers deterministically.",
@@ -509,20 +549,20 @@ function styleInstruction(style: BranchWalkthroughStyle, chinese: boolean): stri
   if (chinese) {
     switch (style) {
       case "core":
-        return "先讲清楚总体设计与主线流转，聚焦最核心的 6~14 个代码块。";
+        return "先讲清楚总体设计与主线流转，聚焦最核心的 6~10 个代码块。";
       case "review":
         return "以资深 Reviewer 视角重点剖析边界条件、错误处理、并发/状态一致性、向后兼容与潜在风险。";
       case "onboarding":
-        return "面向初次接触该模块的读者，适当补充 2~4 个未改动的关键上下游调用 context 块。";
+        return "面向初次接触该模块的读者，适当补充 2~3 个未改动的关键上下游调用 context 块。";
     }
   }
   switch (style) {
     case "core":
-      return "Prioritize the overall design and the 6-14 core code blocks carrying the main story.";
+      return "Prioritize the overall design and the 6-10 core code blocks carrying the main story.";
     case "review":
       return "Emphasize invariants, edge cases, failure recovery, concurrency, compatibility, and behavioral risks.";
     case "onboarding":
-      return "Include 2-4 unchanged context blocks for key callers or contracts so a newcomer can follow end to end.";
+      return "Include 2-3 unchanged context blocks for key callers or contracts so a newcomer can follow end to end.";
   }
 }
 
@@ -943,6 +983,24 @@ export function createAgentStreamTracker(
           ? "正在发布分支讲解（publish_branch_walkthrough）…"
           : "Publishing branch walkthrough…",
         "publish_branch_walkthrough",
+      );
+      return;
+    }
+    if (toolName.includes("inspect_walkthrough_delta")) {
+      emit(
+        chinese
+          ? "正在分析新提交影响范围（inspect_walkthrough_delta）…"
+          : "Inspecting walkthrough commit delta…",
+        "inspect_walkthrough_delta",
+      );
+      return;
+    }
+    if (toolName.includes("update_walkthrough")) {
+      emit(
+        chinese
+          ? "正在增量更新讲解（update_walkthrough）…"
+          : "Updating walkthrough…",
+        "update_walkthrough",
       );
       return;
     }

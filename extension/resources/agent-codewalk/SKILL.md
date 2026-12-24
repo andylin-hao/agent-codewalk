@@ -34,6 +34,7 @@ Use `publish_explanation` when the user asks you to analyze, explain, review, tr
 - `topic` is the question in the user's own words. `summary` is your answer in a few sentences, for someone who has not opened a file yet.
 - **Lead with a visual-first overview (no walls of text).** Fill `overview` with a 1-sentence `problem`, 2 to 3 short bullet lines in `design`, a 4 to 8 node `diagram` (with short verb edge `label`s and `stepId` links), and 2 to 4 crisp `takeaways`.
 - **Follow the live call chain from entry to callees.** Start at the real entry point, trigger, or caller before drilling into internal helpers or data structures. Anchor spine dispatchers directly as parent steps when one exists, or use conceptual chapters (`role: "chapter"`) whose first child is the trigger/caller.
+- **Stay fast and skip tests by default.** Ignore test files (`tests/`, `test/`, `__tests__/`, `*.test.*`, `*_test.*`, `*.spec.*`, `fixtures/`, `snapshots/`) and exclude test directories from caller searches unless the user explicitly asked about tests. Read targeted line ranges in parallel on large files and focus on 6 to 10 core blocks.
 - **Add a concise `transition` bridge to every step** explaining how execution or data arrives from the previous step or caller (citing `path/to/file:line` when referencing a call site).
 - Every anchored step must point at code that exists right now; publication fails otherwise.
 - Order the steps the way the mechanism actually runs — the companion preserves your published order in flow mode and honors `flowAfter` dependencies. That order is the explanation.
@@ -47,14 +48,15 @@ Skip it for questions that point at no code: how to configure something, what to
 Use `inspect_branch_diff` followed by `publish_branch_walkthrough` when the user asks to explain the current branch's changes, clicks **Explain Current Branch**, or asks to explain **only the latest / new commits** standalone (pass the previous commit SHA or `HEAD~N` as `baseRef` with `includeWorkingTree: false`).
 
 - No `begin_task` and no baseline.
-- Call `inspect_branch_diff` first to see the merge base, commit subjects, changed files, line counts, and exact changed hunks. Then trace the real callers and entry points of the core added/modified symbols (even if the caller files were untouched).
+- Call `inspect_branch_diff` first (unless an authoritative line-numbered diff was already pre-injected in the prompt) to see the merge base, commit subjects, changed files sorted by `category` (`source`/`config`/`docs`/`test`), and line-numbered `diffPreview` snippets for production source files. Rely on `diffPreview` directly instead of re-reading entire changed files.
+- **Skip test files by default.** Do not read `category: "test"` files (`tests/`, `*.test.*`, `*_test.*`, `*.spec.*`, `fixtures/`, `snapshots/`) unless the branch only modifies tests, and exclude test directories whenever grepping for external callers. Only search for external callers when a core changed function has no caller visible in the diff itself.
 - **Lead with a visual-first overview (no walls of text).** Fill `overview`:
   - `problem`: 1 concise sentence stating what requirement or defect this branch solves.
   - `design`: 2 to 3 short bullet lines summarizing core design decisions; express component relationships in `diagram` instead of long paragraphs.
   - `diagram`: 4 to 8 high-level nodes with short `detail` captions, directional edges carrying short verb `label`s, and `stepId` links matching your top-level narrative order so clicking any node jumps straight to its chapter or code block.
   - `takeaways`: 2 to 4 crisp one-line invariants, trade-offs, or review focus points.
 - **Entry-first, caller-before-callee narrative.** Never start with a low-level helper, sizing routine, or internal data structure before showing where and when it is invoked. Include the real caller or trigger first (even if unchanged, as `role: "entry"` or `role: "context"`), and provide a one-sentence `transition` bridge on every step connecting it to the previous block or caller (with clickable `path/to/file:line` citations).
-- **Stay strictly on the core narrative.** Focus on the key design and logic blocks (typically 3 to 5 top-level spine steps or conceptual chapters and 6 to 15 core code steps). Skip boilerplate, repetitive imports, formatting, lockfiles, and mechanical glue—the companion records omitted hunks automatically for on-demand inspection.
+- **Stay strictly on the core narrative.** Focus on the key design and logic blocks (typically 3 to 5 top-level spine steps or conceptual chapters and 6 to 10 core code steps). Skip tests, boilerplate, repetitive imports, formatting, lockfiles, and mechanical glue—the companion records omitted hunks automatically for on-demand inspection.
 - Prefer anchoring a top-level parent to a real dispatcher/entry function when one exists, or use conceptual chapter parents (omit `path`, `startLine`, `endLine`, and set `role: "chapter"`) when a stage spans files without a single spine.
 - Assign each code step a `role` (`entry`, `core`, `data`, `wiring`, `guard`, `test`, or `context`) so the reader always knows how the snippet maps back to the overall design.
 
@@ -63,8 +65,8 @@ Use `inspect_branch_diff` followed by `publish_branch_walkthrough` when the user
 Use `inspect_walkthrough_delta` followed by `update_walkthrough` when the user asks to update an existing branch or explanation walkthrough for newer commits (or clicks **Update with new commits** in the editor) instead of starting from scratch.
 
 - No `begin_task` and no baseline.
-- Call `inspect_walkthrough_delta` first with `walkthroughId` to get the new commits, delta files, and exact per-step impact (`unchanged`, `shifted`, `modified`, or `deleted`).
-- Read **only** the files listed in `deltaFiles` plus targeted caller searches for newly introduced symbols; skip untouched files whose steps are all `unchanged` or `shifted`.
+- Call `inspect_walkthrough_delta` first with `walkthroughId` to get the new commits, categorized `deltaFiles` (with line-numbered `diffPreview` for non-test files), and exact per-step impact (`unchanged`, `shifted`, `modified`, or `deleted`).
+- Rely on `diffPreview` directly and read targeted line ranges only when truncated; skip untouched files whose steps are all `unchanged` or `shifted`, **skip `category: "test"` / test files** unless only tests changed, and exclude test directories in any caller search.
 - Call `update_walkthrough` with `baseWalkthroughId` and only the incremental patch:
   - Omit `unchanged` and `shifted` steps—the companion preserves them automatically and deterministically relocates shifted line numbers.
   - Put every `modified` step in `updateSteps`, **keeping its original `id`** so existing Q&A threads and review marks stay attached, and refresh its line range, `explanation`, `transition`, and optional `visual`.

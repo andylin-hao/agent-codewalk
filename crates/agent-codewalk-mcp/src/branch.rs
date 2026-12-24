@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    fmt::Write as _,
     path::{Path, PathBuf},
 };
 
@@ -13,12 +14,23 @@ use crate::{
     },
     model::{
         BranchCommit, BranchFileSummary, BranchScope, ChangeKind, DiffResult, ExcludedChange,
-        HunkDetail,
+        FileCategory, HunkDetail,
     },
 };
 
 const MAX_BRANCH_COMMITS: usize = 100;
 const MAX_TEXT_FILE_SIZE: usize = 1024 * 1024;
+const MAX_TOTAL_DIFF_PREVIEW_CHARS: usize = 16_000;
+const MAX_FILE_DIFF_PREVIEW_CHARS: usize = 4_500;
+const MAX_PREVIEW_LINE_CHARS: usize = 240;
+
+/// Controls whether compact line-numbered diff previews are attached to file summaries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffPreviewMode {
+    None,
+    SourceOnly,
+    All,
+}
 
 /// Authoritative diff data computed between the branch merge base and current target.
 #[derive(Debug)]
@@ -63,6 +75,7 @@ pub(crate) fn calculate_commit_delta(
     workspace_root: &Path,
     previous_head: &str,
     include_working_tree: bool,
+    preview_mode: DiffPreviewMode,
 ) -> Result<CommitDeltaData> {
     validate_git_ref(previous_head)?;
     let git_root = git_output(workspace_root, &["rev-parse", "--show-toplevel"])
@@ -144,6 +157,7 @@ pub(crate) fn calculate_commit_delta(
             renamed: &renamed,
         },
         changed_paths,
+        preview_mode,
     )?;
 
     Ok(CommitDeltaData {
@@ -167,6 +181,7 @@ pub(crate) fn calculate_branch_diff(
     workspace_root: &Path,
     requested_base_ref: Option<&str>,
     include_working_tree: bool,
+    preview_mode: DiffPreviewMode,
 ) -> Result<BranchDiffData> {
     let git_root = git_output(workspace_root, &["rev-parse", "--show-toplevel"])
         .map(|output| PathBuf::from(output.trim()))
@@ -227,6 +242,7 @@ pub(crate) fn calculate_branch_diff(
             renamed: &renamed,
         },
         changed_paths,
+        preview_mode,
     )?;
 
     let changed_file_count = u32::try_from(collected.files.len()).unwrap_or(u32::MAX);
@@ -266,13 +282,20 @@ struct CollectedDiffs {
     total_deletions: u32,
 }
 
+struct PendingFileDiff {
+    summary: BranchFileSummary,
+    old_text: String,
+    new_text: String,
+}
+
 fn collect_file_diffs(
     context: &BranchContext<'_>,
     changed_paths: BTreeSet<String>,
+    preview_mode: DiffPreviewMode,
 ) -> Result<CollectedDiffs> {
     let mut details: Vec<HunkDetail> = Vec::new();
     let mut excluded: Vec<ExcludedChange> = Vec::new();
-    let mut files: Vec<BranchFileSummary> = Vec::new();
+    let mut pending: Vec<PendingFileDiff> = Vec::new();
     let mut total_additions: u32 = 0;
     let mut total_deletions: u32 = 0;
 
@@ -332,17 +355,30 @@ fn collect_file_diffs(
             .iter()
             .map(|detail| detail.hunk.clone())
             .collect();
+        let category = classify_file_path(&relative_path);
         total_additions = total_additions.saturating_add(additions);
         total_deletions = total_deletions.saturating_add(deletions);
-        files.push(BranchFileSummary {
-            path: relative_path,
-            status,
-            additions,
-            deletions,
-            hunks,
+        pending.push(PendingFileDiff {
+            summary: BranchFileSummary {
+                path: relative_path,
+                category,
+                status,
+                additions,
+                deletions,
+                hunks,
+                diff_preview: None,
+            },
+            old_text,
+            new_text,
         });
         details.extend(file_details);
     }
+
+    pending.sort_by(|left, right| {
+        (left.summary.category, &left.summary.path)
+            .cmp(&(right.summary.category, &right.summary.path))
+    });
+    let files = attach_diff_previews(pending, preview_mode);
 
     details.sort_by(|left, right| {
         (&left.hunk.path, left.hunk.start_line, left.hunk.end_line).cmp(&(
@@ -360,6 +396,236 @@ fn collect_file_diffs(
         total_additions,
         total_deletions,
     })
+}
+
+fn attach_diff_previews(
+    pending: Vec<PendingFileDiff>,
+    preview_mode: DiffPreviewMode,
+) -> Vec<BranchFileSummary> {
+    if preview_mode == DiffPreviewMode::None {
+        return pending.into_iter().map(|entry| entry.summary).collect();
+    }
+    let has_non_test = pending
+        .iter()
+        .any(|entry| entry.summary.category != FileCategory::Test);
+    let mut remaining_budget = MAX_TOTAL_DIFF_PREVIEW_CHARS;
+    let mut files = Vec::with_capacity(pending.len());
+    for mut entry in pending {
+        let include_file = match preview_mode {
+            DiffPreviewMode::None => false,
+            DiffPreviewMode::All => true,
+            DiffPreviewMode::SourceOnly => {
+                entry.summary.category != FileCategory::Test || !has_non_test
+            }
+        };
+        if include_file && remaining_budget > 200 {
+            let cap = remaining_budget.min(MAX_FILE_DIFF_PREVIEW_CHARS);
+            let preview = build_numbered_diff_preview(&entry.old_text, &entry.new_text, cap);
+            if !preview.is_empty() {
+                remaining_budget = remaining_budget.saturating_sub(preview.len());
+                entry.summary.diff_preview = Some(preview);
+            }
+        }
+        files.push(entry.summary);
+    }
+    files
+}
+
+/// Classifies a workspace-relative path so walkthrough agents prioritize production source
+/// and skip reading test suites by default.
+#[must_use]
+pub(crate) fn classify_file_path(relative_path: &str) -> FileCategory {
+    let normalized = relative_path.replace('\\', "/").to_ascii_lowercase();
+    let segments: Vec<&str> = normalized
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let Some(&file_name) = segments.last() else {
+        return FileCategory::Source;
+    };
+    let dir_segments = &segments[..segments.len().saturating_sub(1)];
+
+    if is_test_path(dir_segments, file_name) {
+        return FileCategory::Test;
+    }
+    if is_docs_path(dir_segments, file_name) {
+        return FileCategory::Docs;
+    }
+    if is_config_path(dir_segments, file_name) {
+        return FileCategory::Config;
+    }
+    FileCategory::Source
+}
+
+fn is_test_path(dir_segments: &[&str], file_name: &str) -> bool {
+    const TEST_DIRS: &[&str] = &[
+        "test",
+        "tests",
+        "__tests__",
+        "spec",
+        "specs",
+        "fixtures",
+        "__fixtures__",
+        "__mocks__",
+        "testdata",
+        "snapshots",
+        "__snapshots__",
+        "benches",
+        "benchmarks",
+        "e2e",
+        "integration_tests",
+    ];
+    if dir_segments
+        .iter()
+        .any(|segment| TEST_DIRS.contains(segment))
+    {
+        return true;
+    }
+    if file_name == "conftest.py"
+        || file_name.starts_with("test_")
+        || file_name.contains(".test.")
+        || file_name.contains(".spec.")
+        || file_name.contains(".stories.")
+        || file_name.contains(".bench.")
+        || file_name.contains("_test.")
+        || file_name.contains("_spec.")
+        || file_name.contains("_bench.")
+        || file_name.contains("_unittest.")
+    {
+        return true;
+    }
+    matches!(
+        file_name.rsplit_once('.'),
+        Some((stem, ext))
+            if matches!(ext, "java" | "kt" | "cs" | "swift" | "cpp" | "cc" | "cxx" | "go" | "py")
+                && (stem.ends_with("test") || stem.ends_with("tests") || stem.ends_with("spec"))
+    )
+}
+
+fn is_docs_path(dir_segments: &[&str], file_name: &str) -> bool {
+    if dir_segments
+        .iter()
+        .any(|segment| matches!(*segment, "docs" | "doc" | "documentation"))
+    {
+        return true;
+    }
+    if file_name.starts_with("readme")
+        || file_name.starts_with("changelog")
+        || file_name.starts_with("license")
+        || file_name.starts_with("contributing")
+    {
+        return true;
+    }
+    matches!(
+        file_name.rsplit_once('.'),
+        Some((_, "md" | "mdx" | "rst" | "txt" | "adoc"))
+    )
+}
+
+fn is_config_path(dir_segments: &[&str], file_name: &str) -> bool {
+    if dir_segments
+        .iter()
+        .any(|segment| matches!(*segment, ".github" | ".vscode" | ".circleci" | ".gitlab"))
+    {
+        return true;
+    }
+    if matches!(
+        file_name,
+        "makefile"
+            | "cmakelists.txt"
+            | "dockerfile"
+            | ".gitignore"
+            | ".gitattributes"
+            | ".editorconfig"
+            | ".npmrc"
+            | ".nvmrc"
+            | "procfile"
+    ) || file_name.starts_with(".env")
+        || file_name.starts_with("dockerfile.")
+    {
+        return true;
+    }
+    matches!(
+        file_name.rsplit_once('.'),
+        Some((
+            _,
+            "json"
+                | "jsonc"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "ini"
+                | "cfg"
+                | "conf"
+                | "xml"
+                | "properties"
+                | "lock"
+        ))
+    )
+}
+
+/// Formats a compact, 1-based new-file line-numbered diff preview capped at `max_chars`.
+#[must_use]
+pub(crate) fn build_numbered_diff_preview(old: &str, new: &str, max_chars: usize) -> String {
+    let old_norm = normalize_line_endings(old);
+    let new_norm = normalize_line_endings(new);
+    let diff = TextDiff::from_lines(old_norm.as_ref(), new_norm.as_ref());
+    let mut out = String::new();
+    let mut truncated = false;
+
+    for group in diff.grouped_ops(2) {
+        let Some(first) = group.first() else {
+            continue;
+        };
+        let Some(last) = group.last() else {
+            continue;
+        };
+        let start = first.new_range().start + 1;
+        let end = last.new_range().end.max(start);
+        let header = format!("@@ L{start}..L{end} @@\n");
+        if out.len() + header.len() > max_chars {
+            truncated = true;
+            break;
+        }
+        out.push_str(&header);
+
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                let raw_line = change.value().trim_end_matches('\n');
+                let text = truncate_chars(raw_line, MAX_PREVIEW_LINE_CHARS);
+                let mut formatted = String::new();
+                match change.tag() {
+                    ChangeTag::Equal => {
+                        let line_no = change.new_index().map_or(0, |index| index + 1);
+                        let _ = writeln!(formatted, "  L{line_no}: {text}");
+                    }
+                    ChangeTag::Insert => {
+                        let line_no = change.new_index().map_or(0, |index| index + 1);
+                        let _ = writeln!(formatted, "+ L{line_no}: {text}");
+                    }
+                    ChangeTag::Delete => {
+                        let _ = writeln!(formatted, "-      {text}");
+                    }
+                }
+                if out.len() + formatted.len() > max_chars {
+                    truncated = true;
+                    break;
+                }
+                out.push_str(&formatted);
+            }
+            if truncated {
+                break;
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+
+    if truncated {
+        out.push_str("... (truncated; read specific line range if needed)\n");
+    }
+    out
 }
 
 enum TargetBytes {
@@ -740,8 +1006,11 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{calculate_branch_diff, validate_git_ref};
-    use crate::model::ChangeKind;
+    use super::{
+        DiffPreviewMode, build_numbered_diff_preview, calculate_branch_diff, classify_file_path,
+        validate_git_ref,
+    };
+    use crate::model::{ChangeKind, FileCategory};
     use std::{fs, path::Path, process::Command};
     use tempfile::tempdir;
 
@@ -799,11 +1068,19 @@ mod tests {
     #[test]
     fn rejects_non_git_workspace_and_missing_base_ref() {
         let plain = tempdir().unwrap();
-        assert!(calculate_branch_diff(plain.path(), None, true).is_err());
+        assert!(calculate_branch_diff(plain.path(), None, true, DiffPreviewMode::None).is_err());
 
         let repo = tempdir().unwrap();
         init_repo(repo.path());
-        assert!(calculate_branch_diff(repo.path(), Some("does-not-exist"), true).is_err());
+        assert!(
+            calculate_branch_diff(
+                repo.path(),
+                Some("does-not-exist"),
+                true,
+                DiffPreviewMode::None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -830,7 +1107,13 @@ mod tests {
         // Add an uncommitted file that must be ignored when include_working_tree=false.
         fs::write(repo.path().join("src/wip.rs"), "fn wip() {}\n").unwrap();
 
-        let committed = calculate_branch_diff(repo.path(), Some("main"), false).unwrap();
+        let committed = calculate_branch_diff(
+            repo.path(),
+            Some("main"),
+            false,
+            DiffPreviewMode::SourceOnly,
+        )
+        .unwrap();
         assert_eq!(committed.scope.branch, "feat/changes");
         assert!(committed.files.iter().all(|file| file.path != "src/wip.rs"));
         assert!(
@@ -854,12 +1137,111 @@ mod tests {
                 .any(|item| item.path == "bin.dat")
         );
 
-        let with_wip = calculate_branch_diff(repo.path(), None, true).unwrap();
+        let with_wip =
+            calculate_branch_diff(repo.path(), None, true, DiffPreviewMode::SourceOnly).unwrap();
         assert!(
             with_wip
                 .files
                 .iter()
                 .any(|file| file.path == "src/wip.rs" && file.status == ChangeKind::Add)
         );
+    }
+
+    #[test]
+    fn classifies_paths_and_omits_test_diff_previews_when_source_files_change() {
+        assert_eq!(
+            classify_file_path("src/engine/slab.py"),
+            FileCategory::Source
+        );
+        assert_eq!(classify_file_path("tests/test_slab.py"), FileCategory::Test);
+        assert_eq!(
+            classify_file_path("extension/src/player.test.ts"),
+            FileCategory::Test
+        );
+        assert_eq!(classify_file_path("pkg/cache_test.go"), FileCategory::Test);
+        assert_eq!(classify_file_path("README.md"), FileCategory::Docs);
+        assert_eq!(
+            classify_file_path("extension/package.json"),
+            FileCategory::Config
+        );
+
+        let preview = build_numbered_diff_preview("a\nb\nc\n", "a\nb2\nc\n", 1024);
+        assert!(preview.contains("@@ L1..L3 @@"));
+        assert!(preview.contains("  L1: a"));
+        assert!(preview.contains("-      b"));
+        assert!(preview.contains("+ L2: b2"));
+
+        let repo = tempdir().unwrap();
+        init_repo(repo.path());
+        git(repo.path(), &["checkout", "-qb", "feat/with-tests"]);
+        fs::create_dir_all(repo.path().join("tests")).unwrap();
+        fs::write(repo.path().join("tests/test_a.rs"), "fn test_a() {}\n").unwrap();
+        fs::write(repo.path().join("src/a.rs"), "fn a() { 42 }\n").unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(
+            repo.path(),
+            &["commit", "-qm", "feat: update a and add test"],
+        );
+
+        let source_only = calculate_branch_diff(
+            repo.path(),
+            Some("main"),
+            false,
+            DiffPreviewMode::SourceOnly,
+        )
+        .unwrap();
+        assert_eq!(source_only.files[0].path, "src/a.rs");
+        assert_eq!(source_only.files[0].category, FileCategory::Source);
+        assert!(
+            source_only.files[0]
+                .diff_preview
+                .as_deref()
+                .is_some_and(|text| text.contains("+ L1: fn a() { 42 }"))
+        );
+        let test_entry = source_only
+            .files
+            .iter()
+            .find(|file| file.path == "tests/test_a.rs")
+            .unwrap();
+        assert_eq!(test_entry.category, FileCategory::Test);
+        assert!(test_entry.diff_preview.is_none());
+
+        let with_tests =
+            calculate_branch_diff(repo.path(), Some("main"), false, DiffPreviewMode::All).unwrap();
+        assert!(
+            with_tests
+                .files
+                .iter()
+                .find(|file| file.path == "tests/test_a.rs")
+                .unwrap()
+                .diff_preview
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn includes_test_diff_previews_when_branch_only_changes_tests() {
+        let repo = tempdir().unwrap();
+        init_repo(repo.path());
+        git(repo.path(), &["checkout", "-qb", "test/only"]);
+        fs::create_dir_all(repo.path().join("tests")).unwrap();
+        fs::write(
+            repo.path().join("tests/test_only.rs"),
+            "fn test_only() {}\n",
+        )
+        .unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-qm", "test: add standalone test"]);
+
+        let diff = calculate_branch_diff(
+            repo.path(),
+            Some("main"),
+            false,
+            DiffPreviewMode::SourceOnly,
+        )
+        .unwrap();
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].category, FileCategory::Test);
+        assert!(diff.files[0].diff_preview.is_some());
     }
 }

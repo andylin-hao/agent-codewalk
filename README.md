@@ -130,7 +130,8 @@ your machine.
 Setup only configures agents it detects. Once installed, future extension updates
 automatically synchronize your previously authorized companion binary, owned skills, and
 MCP/hook entries on startup (while never touching unowned configs or newly installed agents
-until you run setup again).
+until you run setup again), and running companions (`0.10.4+`) hot-delegate to the upgraded
+binary automatically so open CLI sessions do not need to restart.
 
 ## Use it
 

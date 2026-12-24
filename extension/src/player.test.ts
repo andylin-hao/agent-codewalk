@@ -1641,6 +1641,125 @@ describe("WalkthroughPlayer", () => {
     expect(fallback).toEqual({ installed: false, configuredAgents: [], unconfiguredAgents: [] });
     failingInspectPlayer.dispose();
   });
+
+  it("injects precomputed diff context and repo map while degrading gracefully on precompute failure", async () => {
+    const capturedBranchDiffs: (string | undefined)[] = [];
+    const capturedTopicMaps: (string | undefined)[] = [];
+
+    const fastPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectBranch: () =>
+          Promise.resolve({
+            isGitRepo: true,
+            branch: "feat/fast",
+            defaultBaseRef: "main",
+            baseCandidates: ["main"],
+            dirtyFileCount: 0,
+          }),
+        buildBranchContext: () => Promise.resolve("## Pre-computed Branch Diff Context"),
+        buildTopicMap: () => Promise.resolve("## Repository Source Map\n- `src/lib.rs`"),
+        runBranch: async (_root, options) => {
+          capturedBranchDiffs.push(options.precomputedDiff);
+          await writeSession(
+            workspace.dataDirectory,
+            workspace.workspaceRoot,
+            buildWalkthrough(
+              workspace.workspaceRoot,
+              [
+                buildStep({
+                  id: "s1",
+                  path: "src/lib.rs",
+                  startLine: 1,
+                  endLine: 3,
+                  text: "pub fn ready() -> bool {\n    true\n}",
+                }),
+              ],
+              { id: "fast-branch", kind: "branch" },
+            ),
+          );
+          return { agent: "antigravity", text: "Published." };
+        },
+        runTopic: async (_root, options) => {
+          capturedTopicMaps.push(options.repoMap);
+          await writeSession(
+            workspace.dataDirectory,
+            workspace.workspaceRoot,
+            buildWalkthrough(
+              workspace.workspaceRoot,
+              [
+                buildStep({
+                  id: "t1",
+                  path: "src/lib.rs",
+                  startLine: 1,
+                  endLine: 3,
+                  text: "pub fn ready() -> bool {\n    true\n}",
+                  changeKind: "context",
+                }),
+              ],
+              { id: "fast-topic", kind: "explanation" },
+            ),
+          );
+          return { agent: "antigravity", text: "Published." };
+        },
+      },
+    );
+
+    await fastPlayer.explainCurrentBranch();
+    await fastPlayer.explainTopic("Explain readiness");
+    expect(capturedBranchDiffs).toEqual(["## Pre-computed Branch Diff Context"]);
+    expect(capturedTopicMaps).toEqual(["## Repository Source Map\n- `src/lib.rs`"]);
+    fastPlayer.dispose();
+
+    // If precompute throws, walkthrough generation still runs without failing
+    const resilientDiffs: (string | undefined)[] = [];
+    const resilientPlayer = new WalkthroughPlayer(
+      new SessionStore(vscode.window.createOutputChannel("test", { log: true })),
+      decorations as unknown as Record<ChangeKind, vscode.TextEditorDecorationType>,
+      contextDecoration as unknown as vscode.TextEditorDecorationType,
+      diffs,
+      vscode.window.createOutputChannel("test", { log: true }),
+      {
+        inspectBranch: () =>
+          Promise.resolve({
+            isGitRepo: true,
+            branch: "feat/resilient",
+            defaultBaseRef: "main",
+            baseCandidates: ["main"],
+            dirtyFileCount: 0,
+          }),
+        buildBranchContext: () => Promise.reject(new Error("git busy")),
+        runBranch: async (_root, options) => {
+          resilientDiffs.push(options.precomputedDiff);
+          await writeSession(
+            workspace.dataDirectory,
+            workspace.workspaceRoot,
+            buildWalkthrough(
+              workspace.workspaceRoot,
+              [
+                buildStep({
+                  id: "s1",
+                  path: "src/lib.rs",
+                  startLine: 1,
+                  endLine: 3,
+                  text: "pub fn ready() -> bool {\n    true\n}",
+                }),
+              ],
+              { id: "resilient-branch", kind: "branch" },
+            ),
+          );
+          return { agent: "antigravity", text: "Published." };
+        },
+      },
+    );
+    await resilientPlayer.explainCurrentBranch();
+    expect(resilientDiffs).toEqual([undefined]);
+    resilientPlayer.dispose();
+  });
 });
 
 describe("groupByFile", () => {

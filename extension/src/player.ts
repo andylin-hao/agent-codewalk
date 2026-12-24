@@ -26,6 +26,8 @@ import {
   inspectGitBranch,
   inspectWalkthroughUpdates,
   listRecentCommits,
+  prepareBranchDiffContext,
+  prepareTopicRepoMap,
 } from "./git.js";
 import { EMPTY_GRAPH, buildGraph } from "./graph.js";
 import { messagesFor, parseLanguagePreference, resolveLanguage } from "./i18n.js";
@@ -110,6 +112,11 @@ export interface PlayerDependencies {
     walkthrough: Walkthrough,
   ) => Promise<WalkthroughUpdateAvailability | undefined>;
   readonly listCommits?: (workspaceRoot: string, limit?: number) => Promise<readonly RecentCommit[]>;
+  readonly buildBranchContext?: (
+    workspaceRoot: string,
+    options: { readonly baseRef?: string; readonly includeWorkingTree: boolean },
+  ) => Promise<string | undefined>;
+  readonly buildTopicMap?: (workspaceRoot: string, topic: string) => Promise<string | undefined>;
   readonly listAgents?: () => Promise<readonly LocalCliAgent[]>;
   readonly inspectSetup?: () => Promise<SetupStatus>;
   readonly runSetup?: () => Promise<boolean>;
@@ -643,6 +650,9 @@ export class WalkthroughPlayer implements vscode.Disposable {
       this.deps.runBranch ??
       ((workspaceRoot, promptOptions, callbacks) =>
         runBranchWalkthrough(workspaceRoot, promptOptions, callbacks));
+    const precomputeDiff =
+      this.deps.buildBranchContext ??
+      ((workspaceRoot, diffOptions) => prepareBranchDiffContext(workspaceRoot, diffOptions));
 
     await this.runWalkthroughGeneration({
       language,
@@ -658,18 +668,26 @@ export class WalkthroughPlayer implements vscode.Disposable {
         : commitsOnly
           ? "The agent finished without publishing a walkthrough for the selected commits. Confirm Setup Agent Integrations was run and that the commit range has changes."
           : "The agent finished without publishing a new walkthrough. Confirm Setup Agent Integrations was run and that this branch has changes.",
-      run: (commonOptions, callbacks) =>
-        executeBranch(
+      run: async (commonOptions, callbacks) => {
+        const precomputedDiff = await safePrecompute(() =>
+          precomputeDiff(root, {
+            ...(baseRef === undefined ? {} : { baseRef }),
+            includeWorkingTree,
+          }),
+        );
+        return executeBranch(
           root,
           {
             ...(baseRef === undefined ? {} : { baseRef }),
             includeWorkingTree,
             style,
             ...(commitsOnly ? { commitsOnly: true } : {}),
+            ...(precomputedDiff === undefined ? {} : { precomputedDiff }),
             ...commonOptions,
           },
           callbacks,
-        ),
+        );
+      },
     });
   }
 
@@ -716,6 +734,9 @@ export class WalkthroughPlayer implements vscode.Disposable {
       this.deps.runTopic ??
       ((workspaceRoot, promptOptions, callbacks) =>
         runTopicExplanation(workspaceRoot, promptOptions, callbacks));
+    const precomputeMap =
+      this.deps.buildTopicMap ??
+      ((workspaceRoot, requestedTopic) => prepareTopicRepoMap(workspaceRoot, requestedTopic));
 
     await this.runWalkthroughGeneration({
       language,
@@ -724,8 +745,14 @@ export class WalkthroughPlayer implements vscode.Disposable {
       missingPublishError: language.toLowerCase().startsWith("zh")
         ? "Agent 已结束运行，但没有发布新的代码讲解。请确认已运行「配置 Agent 集成」后再试。"
         : "The agent finished without publishing a new walkthrough. Confirm Setup Agent Integrations was run and try again.",
-      run: (commonOptions, callbacks) =>
-        executeTopic(root, { topic, ...commonOptions }, callbacks),
+      run: async (commonOptions, callbacks) => {
+        const repoMap = await safePrecompute(() => precomputeMap(root, topic));
+        return executeTopic(
+          root,
+          { topic, ...(repoMap === undefined ? {} : { repoMap }), ...commonOptions },
+          callbacks,
+        );
+      },
     });
   }
 
@@ -1835,6 +1862,14 @@ function escapeMarkdown(value: string): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+async function safePrecompute<T>(loader: () => Promise<T | undefined>): Promise<T | undefined> {
+  try {
+    return await loader();
+  } catch {
+    return undefined;
+  }
 }
 
 /**

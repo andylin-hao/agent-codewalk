@@ -21,7 +21,7 @@ import { withFileTransaction } from "./file-transaction.js";
 
 const PRODUCT = "agent-codewalk";
 /** The release this extension ships, and the companion version it installs. */
-export const VERSION = "0.10.3";
+export const VERSION = "0.10.4";
 
 type AgentName = "Codex" | "Claude Code" | "OpenCode" | "Antigravity";
 
@@ -197,8 +197,8 @@ export class IntegrationInstaller {
       const summaryText =
         agentSummary.length > 0
           ? chinese
-            ? `Agent CodeWalk 集成已自动更新至 ${VERSION}（${agentSummary}）。侧边栏下次触发将自动生效；已打开的交互式 Agent 会话重启后加载新版。${warning}`
-            : `Agent CodeWalk integrations were updated automatically to ${VERSION} (${agentSummary}). Sidebar actions use it immediately; restart any open interactive agent session to reload.${warning}`
+            ? `Agent CodeWalk 集成已自动更新至 ${VERSION}（${agentSummary}）。侧边栏按钮与新版 CLI 会话会自动热切换生效，无需重启。${warning}`
+            : `Agent CodeWalk integrations were updated automatically to ${VERSION} (${agentSummary}). Sidebar actions and running companions from 0.10.4+ hot-switch automatically with no restart.${warning}`
           : chinese
             ? `Agent CodeWalk 配套程序已自动更新至 ${VERSION}。${warning}`
             : `Agent CodeWalk companion was updated automatically to ${VERSION}.${warning}`;

@@ -94,7 +94,7 @@ VSIX 适合离线安装或固定版本，但不会走扩展市场的常规自动
 4. 重启已经打开的 Agent 会话，让新配置生效。
 5. 运行 **Agent CodeWalk: Diagnose Installation**，确认各个 Agent 实际加载了正确的 MCP 服务。
 
-安装器只会处理当前检测到的 Agent。完成首次配置后，后续扩展升级启动时会自动同步更新已接管的配套程序、owned skill 与 MCP/hook 路径（不会擅自修改未接管配置或后来新装的 Agent；新装其他 Agent 时再手动运行一次 Setup 即可）。具体的写入范围和恢复方式见[故障排查](docs/troubleshooting.md)。
+安装器只会处理当前检测到的 Agent。完成首次配置后，后续扩展升级启动时会自动同步更新已接管的配套程序、owned skill 与 MCP/hook 路径（不会擅自修改未接管配置或后来新装的 Agent；新装其他 Agent 时再手动运行一次 Setup 即可），且从 `0.10.4` 起运行中的 companion 会自动热转发到新版二进制，已打开的 CLI 会话无需重启即可生效。具体的写入范围和恢复方式见[故障排查](docs/troubleshooting.md)。
 
 ## 平时怎么用
 

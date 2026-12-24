@@ -640,6 +640,7 @@ fn inspects_and_publishes_a_branch_diff_in_core_narrative_mode() {
         .inspect_branch_diff(&InspectBranchDiffRequest {
             base_ref: None,
             include_working_tree: Some(true),
+            include_test_diffs: None,
         })
         .unwrap();
     assert_eq!(inspection.branch, "feat/readiness");
@@ -893,6 +894,7 @@ fn incrementally_updates_branch_walkthrough_and_auto_relocates_shifted_steps() {
         .inspect_walkthrough_delta(&InspectWalkthroughDeltaRequest {
             walkthrough_id: v1_id.clone(),
             include_working_tree: Some(false),
+            include_test_diffs: None,
         })
         .unwrap();
     assert!(!delta.rebased);
@@ -1026,6 +1028,7 @@ fn incrementally_updates_explanation_walkthrough_and_handles_amended_commits() {
         .inspect_walkthrough_delta(&InspectWalkthroughDeltaRequest {
             walkthrough_id: v1.walkthrough_id.clone(),
             include_working_tree: Some(false),
+            include_test_diffs: None,
         })
         .unwrap();
     assert!(delta.rebased);

@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{
     CodeWalkError, CodeWalkService, Result,
     baseline::resolve_workspace_path,
-    branch::{CommitDeltaData, calculate_branch_diff, calculate_commit_delta},
+    branch::{CommitDeltaData, DiffPreviewMode, calculate_branch_diff, calculate_commit_delta},
     model::{
         AddStepInput, BranchScope, ChangeHunk, CodeAnchor, DeltaStepStatus, DeltaStrategy,
         DeltaSummaryCounts, ExcludedChange, InspectWalkthroughDeltaRequest, StepDeltaImpact,
@@ -81,10 +81,16 @@ pub(crate) fn inspect_walkthrough_delta(
         .read_session(service.workspace_root(), &request.walkthrough_id)?;
     let (previous_head, default_working_tree) = resolve_base_commit(&base)?;
     let include_working_tree = request.include_working_tree.unwrap_or(default_working_tree);
+    let preview_mode = if request.include_test_diffs.unwrap_or(false) {
+        DiffPreviewMode::All
+    } else {
+        DiffPreviewMode::SourceOnly
+    };
     let delta = calculate_commit_delta(
         service.workspace_root(),
         previous_head,
         include_working_tree,
+        preview_mode,
     )?;
 
     let delta_hunks = delta.diff.hunks();
@@ -174,6 +180,7 @@ pub(crate) fn update_walkthrough(
         service.workspace_root(),
         previous_head,
         include_working_tree,
+        DiffPreviewMode::None,
     )?;
     if delta.previous_head_commit == delta.head_commit
         && delta.files.is_empty()
@@ -247,8 +254,12 @@ fn build_enriched_revision(
                 .branch_scope
                 .as_ref()
                 .map(|scope| scope.base_ref.as_str());
-            let branch_data =
-                calculate_branch_diff(service.workspace_root(), base_ref, include_working_tree)?;
+            let branch_data = calculate_branch_diff(
+                service.workspace_root(),
+                base_ref,
+                include_working_tree,
+                DiffPreviewMode::None,
+            )?;
             if branch_data.diff.details.is_empty() && branch_data.diff.excluded.is_empty() {
                 return Err(CodeWalkError::InvalidRequest(format!(
                     "no changes remain on branch `{}` relative to `{}`",

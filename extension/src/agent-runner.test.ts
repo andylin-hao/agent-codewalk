@@ -298,6 +298,38 @@ describe("createAgentStreamTracker", () => {
       "Analyzing design & code narrative (turn 1)…",
     ]);
     expect(codex.finalText()).toBe("Codex final reply");
+
+    const deltaUpdates: AgentProgressUpdate[] = [];
+    const deltaTracker = createAgentStreamTracker("antigravity", "/repo", "zh-CN", (u) =>
+      deltaUpdates.push(u),
+    );
+    deltaTracker.push(
+      [
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            state: "ACTIVE",
+            step_type: "tool",
+            tool_name: "call_mcp_tool",
+            tool_info: { parameters: { ToolName: "inspect_walkthrough_delta" } },
+          },
+        }),
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            state: "ACTIVE",
+            step_type: "tool",
+            tool_name: "call_mcp_tool",
+            tool_info: { parameters: { ToolName: "update_walkthrough" } },
+          },
+        }),
+      ].join("\n"),
+    );
+    deltaTracker.flush();
+    expect(deltaUpdates.map((u) => u.stage)).toEqual([
+      "正在分析新提交影响范围（inspect_walkthrough_delta）…",
+      "正在增量更新讲解（update_walkthrough）…",
+    ]);
   });
 });
 
@@ -332,12 +364,40 @@ describe("prompt builders", () => {
       expect(en).toContain("No orphan callees");
       expect(en).toContain("transition");
       expect(en).toContain("20-40%");
+      expect(en).toContain("diffPreview");
+      expect(en).toContain('Skip `category: "test"`');
     }
+
+    // Pre-computed branch diff skips inspect_branch_diff and forbids reading tests
+    const zhFast = buildBranchWalkthroughPrompt({
+      baseRef: "main",
+      includeWorkingTree: true,
+      style: "core",
+      precomputedDiff: "## Pre-computed Branch Diff Context\n+ L1: fn fast() {}",
+      language: "zh-CN",
+      agent: "antigravity",
+    });
+    expect(zhFast).toContain("不要再调用 `inspect_branch_diff`");
+    expect(zhFast).toContain("严禁读取测试文件");
+    expect(zhFast).toContain("+ L1: fn fast() {}");
+
+    const enFast = buildBranchWalkthroughPrompt({
+      baseRef: "main",
+      includeWorkingTree: false,
+      style: "core",
+      precomputedDiff: "## Pre-computed Branch Diff Context\n+ L1: fn fast() {}",
+      language: "en",
+      agent: "claude-code",
+    });
+    expect(enFast).toContain("do NOT call `inspect_branch_diff`");
+    expect(enFast).toContain("Do NOT read test files");
+    expect(enFast).toContain("+ L1: fn fast() {}");
   });
 
   it("builds localized codebase and module topic explanation prompts", () => {
     const zh = buildTopicExplanationPrompt({
       topic: "讲解 KV cache 的 slab 分配与回收流程",
+      repoMap: "## Repository Source Map\n- `src/kv_cache.py`",
       language: "zh-CN",
       agent: "antigravity",
     });
@@ -348,9 +408,12 @@ describe("prompt builders", () => {
     expect(zh).toContain("slab");
     expect(zh).toContain("transition");
     expect(zh).toContain("layout");
+    expect(zh).toContain("严禁读取测试文件");
+    expect(zh).toContain("src/kv_cache.py");
 
     const en = buildTopicExplanationPrompt({
       topic: "Explain the scheduler pipeline end to end",
+      repoMap: "## Repository Source Map\n- `src/scheduler.rs`",
       language: "en",
       agent: "claude-code",
     });
@@ -360,6 +423,8 @@ describe("prompt builders", () => {
     expect(en).toContain("diagram");
     expect(en).toContain("No orphan callees");
     expect(en).toContain("sequence");
+    expect(en).toContain("Do NOT read test files");
+    expect(en).toContain("src/scheduler.rs");
   });
 
   it("assembles compact Q&A context with overview, breadcrumbs, code, diff, and history", () => {

@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 
 import type {
@@ -12,6 +14,584 @@ import type {
 const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MILLISECONDS = 10_000;
+const GIT_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_CONTEXT_DIFF_CHARS = 14_000;
+const MAX_FILE_CONTEXT_DIFF_CHARS = 4_000;
+const MAX_PREVIEW_LINE_CHARS = 220;
+const MAX_TOPIC_REPO_MAP_FILES = 120;
+const MAX_TOPIC_REPO_MAP_CHARS = 4_500;
+
+export type WorkspaceFileCategory = "source" | "config" | "docs" | "test" | "generated";
+
+const CATEGORY_ORDER: Readonly<Record<WorkspaceFileCategory, number>> = {
+  source: 0,
+  config: 1,
+  docs: 2,
+  test: 3,
+  generated: 4,
+};
+
+const TEST_DIR_SEGMENTS = new Set([
+  "test",
+  "tests",
+  "__tests__",
+  "spec",
+  "specs",
+  "fixtures",
+  "__fixtures__",
+  "__mocks__",
+  "testdata",
+  "snapshots",
+  "__snapshots__",
+  "benches",
+  "benchmarks",
+  "e2e",
+  "integration_tests",
+]);
+
+const DOCS_DIR_SEGMENTS = new Set(["docs", "doc", "documentation"]);
+const CONFIG_DIR_SEGMENTS = new Set([".github", ".vscode", ".circleci", ".gitlab"]);
+const IGNORED_SCAN_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "target",
+  "dist",
+  "build",
+  "out",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".next",
+  ".nuxt",
+  "coverage",
+  "vendor",
+]);
+
+const GENERATED_LOCKFILES = new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "cargo.lock",
+  "poetry.lock",
+  "uv.lock",
+  "gemfile.lock",
+  "composer.lock",
+  "go.sum",
+  "pipfile.lock",
+]);
+
+/** Classifies a workspace-relative path so walkthrough prompts focus on production source. */
+export function classifyWorkspaceFile(relativePath: string): WorkspaceFileCategory {
+  const normalized = relativePath.replaceAll("\\", "/").toLowerCase();
+  const segments = normalized.split("/").filter((segment) => segment.length > 0);
+  const fileName = segments.at(-1);
+  if (fileName === undefined) {
+    return "source";
+  }
+  const dirSegments = segments.slice(0, -1);
+
+  if (
+    GENERATED_LOCKFILES.has(fileName) ||
+    fileName.endsWith(".min.js") ||
+    fileName.endsWith(".min.css") ||
+    fileName.endsWith(".js.map") ||
+    fileName.endsWith(".cjs.map") ||
+    fileName.endsWith(".snap") ||
+    dirSegments.some((segment) => IGNORED_SCAN_DIRS.has(segment))
+  ) {
+    return "generated";
+  }
+
+  if (
+    dirSegments.some((segment) => TEST_DIR_SEGMENTS.has(segment)) ||
+    fileName === "conftest.py" ||
+    fileName.startsWith("test_") ||
+    fileName.includes(".test.") ||
+    fileName.includes(".spec.") ||
+    fileName.includes(".stories.") ||
+    fileName.includes(".bench.") ||
+    fileName.includes("_test.") ||
+    fileName.includes("_spec.") ||
+    fileName.includes("_bench.") ||
+    fileName.includes("_unittest.") ||
+    /(?:tests?|spec)\.(?:java|kt|cs|swift|cpp|cc|cxx|go|py)$/u.test(fileName)
+  ) {
+    return "test";
+  }
+
+  if (
+    dirSegments.some((segment) => DOCS_DIR_SEGMENTS.has(segment)) ||
+    fileName.startsWith("readme") ||
+    fileName.startsWith("changelog") ||
+    fileName.startsWith("license") ||
+    fileName.startsWith("contributing") ||
+    /\.(?:md|mdx|rst|txt|adoc)$/u.test(fileName)
+  ) {
+    return "docs";
+  }
+
+  if (
+    dirSegments.some((segment) => CONFIG_DIR_SEGMENTS.has(segment)) ||
+    fileName.startsWith(".env") ||
+    fileName.startsWith("dockerfile.") ||
+    [
+      "makefile",
+      "cmakelists.txt",
+      "dockerfile",
+      ".gitignore",
+      ".gitattributes",
+      ".editorconfig",
+      ".npmrc",
+      ".nvmrc",
+      "procfile",
+    ].includes(fileName) ||
+    /\.(?:json|jsonc|yaml|yml|toml|ini|cfg|conf|xml|properties|lock)$/u.test(fileName)
+  ) {
+    return "config";
+  }
+
+  return "source";
+}
+
+/**
+ * Formats unified diff text (`git diff -U2 --no-color`) into compact 1-based new-file
+ * line-numbered snippets so an agent can anchor steps directly without extra file reads.
+ */
+export function formatNumberedUnifiedDiff(diffChunk: string, maxChars: number): string {
+  const lines = diffChunk.replaceAll("\r\n", "\n").split("\n");
+  let out = "";
+  let newLine = 0;
+  let inHunk = false;
+  let truncated = false;
+
+  for (const rawLine of lines) {
+    if (rawLine.startsWith("@@")) {
+      const match = /\+(\d+)(?:,(\d+))?/u.exec(rawLine);
+      if (match === null) {
+        continue;
+      }
+      newLine = Number.parseInt(match[1] ?? "1", 10);
+      const count = match[2] === undefined ? 1 : Number.parseInt(match[2], 10);
+      const endLine = Math.max(newLine, newLine + Math.max(1, count) - 1);
+      inHunk = true;
+      const header = `@@ L${String(newLine)}..L${String(endLine)} @@\n`;
+      if (out.length + header.length > maxChars) {
+        truncated = true;
+        break;
+      }
+      out += header;
+      continue;
+    }
+    if (!inHunk) {
+      continue;
+    }
+    if (rawLine.startsWith("\\ No newline")) {
+      continue;
+    }
+    const prefix = rawLine[0];
+    const body = clipLine(rawLine.slice(1));
+    let formatted: string;
+    if (prefix === "+") {
+      formatted = `+ L${String(newLine)}: ${body}\n`;
+      newLine += 1;
+    } else if (prefix === " ") {
+      formatted = `  L${String(newLine)}: ${body}\n`;
+      newLine += 1;
+    } else if (prefix === "-") {
+      formatted = `-      ${body}\n`;
+    } else {
+      continue;
+    }
+    if (out.length + formatted.length > maxChars) {
+      truncated = true;
+      break;
+    }
+    out += formatted;
+  }
+
+  if (truncated) {
+    out += "... (truncated; read specific line range if needed)\n";
+  }
+  return out;
+}
+
+function clipLine(value: string): string {
+  return value.length <= MAX_PREVIEW_LINE_CHARS
+    ? value
+    : `${value.slice(0, MAX_PREVIEW_LINE_CHARS)}…`;
+}
+
+interface NumstatEntry {
+  readonly path: string;
+  readonly category: WorkspaceFileCategory;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly untracked: boolean;
+}
+
+/**
+ * Pre-computes a compact, line-numbered production-source branch diff directly from Git
+ * so sidebar-triggered walkthroughs skip redundant MCP inspect and full-file read turns.
+ */
+export async function prepareBranchDiffContext(
+  workspaceRoot: string,
+  options: { readonly baseRef?: string; readonly includeWorkingTree: boolean },
+  run: GitRunner = defaultGitRunner,
+): Promise<string | undefined> {
+  const info = await inspectGitBranch(workspaceRoot, run);
+  if (!info.isGitRepo || info.headCommit === undefined) {
+    return undefined;
+  }
+  const baseRef = options.baseRef ?? info.defaultBaseRef;
+  if (baseRef === undefined || !isSafeGitRef(baseRef)) {
+    return undefined;
+  }
+  const mergeBase = await gitText(run, ["merge-base", baseRef, "HEAD"], workspaceRoot);
+  if (mergeBase === undefined) {
+    return undefined;
+  }
+
+  const [commits, numstatRaw, untrackedRaw] = await Promise.all([
+    listCommitRange(run, mergeBase, info.headCommit, workspaceRoot),
+    gitRaw(
+      run,
+      options.includeWorkingTree
+        ? ["diff", "--numstat", "-z", mergeBase, "--", "."]
+        : ["diff", "--numstat", "-z", mergeBase, info.headCommit, "--", "."],
+      workspaceRoot,
+    ),
+    options.includeWorkingTree
+      ? gitRaw(run, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."], workspaceRoot)
+      : Promise.resolve(undefined),
+  ]);
+
+  const entries = parseNumstatEntries(numstatRaw ?? "");
+  const seen = new Set(entries.map((entry) => entry.path));
+  for (const relPath of parseNulPaths(untrackedRaw ?? "")) {
+    if (seen.has(relPath)) {
+      continue;
+    }
+    seen.add(relPath);
+    const category = classifyWorkspaceFile(relPath);
+    if (category !== "generated") {
+      entries.push({ path: relPath, category, additions: 0, deletions: 0, untracked: true });
+    }
+  }
+
+  const nonGenerated = entries.filter((entry) => entry.category !== "generated");
+  if (nonGenerated.length === 0) {
+    return undefined;
+  }
+
+  const productionFiles = nonGenerated
+    .filter((entry) => entry.category !== "test")
+    .sort(
+      (left, right) =>
+        CATEGORY_ORDER[left.category] - CATEGORY_ORDER[right.category] ||
+        left.path.localeCompare(right.path),
+    );
+  const testFiles = nonGenerated
+    .filter((entry) => entry.category === "test")
+    .sort((left, right) => left.path.localeCompare(right.path));
+
+  const targetFiles = productionFiles.length > 0 ? productionFiles : testFiles;
+  const trackedTargets = targetFiles.filter((entry) => !entry.untracked).slice(0, 25);
+
+  const diffByPath = new Map<string, string>();
+  if (trackedTargets.length > 0) {
+    const diffArgs = options.includeWorkingTree
+      ? [
+          "-c",
+          "core.quotepath=false",
+          "diff",
+          "-U2",
+          "--no-color",
+          mergeBase,
+          "--",
+          ...trackedTargets.map((entry) => entry.path),
+        ]
+      : [
+          "-c",
+          "core.quotepath=false",
+          "diff",
+          "-U2",
+          "--no-color",
+          mergeBase,
+          info.headCommit,
+          "--",
+          ...trackedTargets.map((entry) => entry.path),
+        ];
+    const unified = await gitRaw(run, diffArgs, workspaceRoot);
+    if (unified !== undefined) {
+      for (const [filePath, chunk] of splitUnifiedDiffByFile(unified)) {
+        diffByPath.set(filePath, chunk);
+      }
+    }
+  }
+
+  const lines: string[] = [
+    "## Pre-computed Branch Diff Context (Authoritative)",
+    `- Branch: \`${info.branch ?? "HEAD"}\` vs \`${baseRef}\` (\`mergeBase\`: \`${mergeBase.slice(0, 7)}\`, \`HEAD\`: \`${info.headCommit.slice(0, 7)}\`, \`includeWorkingTree\`: \`${String(options.includeWorkingTree)}\`)`,
+  ];
+
+  if (commits.length > 0) {
+    lines.push(`- Commits (${String(commits.length)}):`);
+    for (const commit of commits.slice(0, 20)) {
+      lines.push(`  - \`${commit.sha}\` ${commit.subject}`);
+    }
+  }
+
+  const listLabel =
+    productionFiles.length > 0
+      ? `Production files changed (${String(productionFiles.length)})`
+      : `Test files changed (${String(testFiles.length)}, test-only branch)`;
+  lines.push(`- ${listLabel}:`);
+  for (const entry of targetFiles.slice(0, 40)) {
+    const stat = entry.untracked
+      ? "new untracked"
+      : `+${String(entry.additions)}/-${String(entry.deletions)}`;
+    lines.push(`  - \`${entry.path}\` (${stat}) [${entry.category}]`);
+  }
+  if (targetFiles.length > 40) {
+    lines.push(`  - ... and ${String(targetFiles.length - 40)} more file(s)`);
+  }
+
+  if (productionFiles.length > 0 && testFiles.length > 0) {
+    const testSummary = testFiles
+      .slice(0, 12)
+      .map((entry) => `\`${entry.path}\` (+${String(entry.additions)}/-${String(entry.deletions)})`)
+      .join(", ");
+    const extra = testFiles.length > 12 ? ` (+${String(testFiles.length - 12)} more)` : "";
+    lines.push(
+      `- Skipped test files (${String(testFiles.length)} — do NOT read; companion lists them automatically): ${testSummary}${extra}`,
+    );
+  }
+
+  lines.push("");
+  lines.push("### Line-numbered diffs (1-based current file line numbers)");
+
+  let remainingBudget = MAX_TOTAL_CONTEXT_DIFF_CHARS;
+  for (const entry of targetFiles) {
+    if (remainingBudget <= 200) {
+      lines.push(
+        `\n_(Remaining files omitted from inline preview to stay compact; read only needed line ranges if essential.)_`,
+      );
+      break;
+    }
+    const cap = Math.min(remainingBudget, MAX_FILE_CONTEXT_DIFF_CHARS);
+    let preview = "";
+    if (entry.untracked) {
+      preview = await formatUntrackedPreview(workspaceRoot, entry.path, cap);
+    } else {
+      const chunk = diffByPath.get(entry.path);
+      if (chunk !== undefined) {
+        preview = formatNumberedUnifiedDiff(chunk, cap);
+      }
+    }
+    if (preview.length === 0) {
+      continue;
+    }
+    remainingBudget -= preview.length;
+    const stat = entry.untracked
+      ? "new file"
+      : `+${String(entry.additions)}/-${String(entry.deletions)}`;
+    lines.push(`#### \`${entry.path}\` (${stat})`);
+    lines.push("```diff");
+    lines.push(preview.trimEnd());
+    lines.push("```");
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Builds a compact list of non-test source files in the workspace so topic walkthroughs
+ * can jump straight to reading core modules instead of spending turns listing directories.
+ */
+export async function prepareTopicRepoMap(
+  workspaceRoot: string,
+  topic: string,
+  run: GitRunner = defaultGitRunner,
+): Promise<string | undefined> {
+  const includeTests = /\b(?:tests?|specs?|testing|unittest|pytest|vitest|jest)\b|测试|单测/iu.test(
+    topic,
+  );
+  const gitList = await gitRaw(run, ["ls-files", "-z"], workspaceRoot);
+  const rawPaths =
+    gitList !== undefined
+      ? parseNulPaths(gitList)
+      : await scanWorkspaceFiles(workspaceRoot, 3, 400);
+
+  const filtered = rawPaths
+    .map((relPath) => ({ path: relPath, category: classifyWorkspaceFile(relPath) }))
+    .filter((entry) => entry.category !== "generated" && (includeTests || entry.category !== "test"))
+    .sort(
+      (left, right) =>
+        CATEGORY_ORDER[left.category] - CATEGORY_ORDER[right.category] ||
+        left.path.localeCompare(right.path),
+    );
+
+  if (filtered.length === 0) {
+    return undefined;
+  }
+
+  const lines: string[] = [
+    includeTests
+      ? "## Repository File Map"
+      : "## Repository Source Map (test, fixture, and build files omitted)",
+  ];
+  let chars = lines[0]?.length ?? 0;
+  let shown = 0;
+  for (const entry of filtered) {
+    if (shown >= MAX_TOPIC_REPO_MAP_FILES) {
+      break;
+    }
+    const line = `- \`${entry.path}\``;
+    if (chars + line.length + 1 > MAX_TOPIC_REPO_MAP_CHARS) {
+      break;
+    }
+    lines.push(line);
+    chars += line.length + 1;
+    shown += 1;
+  }
+  if (filtered.length > shown) {
+    lines.push(`- ... (${String(filtered.length - shown)} more files omitted)`);
+  }
+  return lines.join("\n");
+}
+
+function parseNulPaths(raw: string): string[] {
+  return raw
+    .split("\u0000")
+    .map((entry) => entry.trim().replaceAll("\\", "/"))
+    .filter((entry) => entry.length > 0);
+}
+
+function parseNumstatEntries(raw: string): NumstatEntry[] {
+  const tokens = raw.split("\u0000");
+  const entries: NumstatEntry[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? "";
+    if (token.length === 0) {
+      continue;
+    }
+    const parts = token.split("\t");
+    if (parts.length < 3) {
+      continue;
+    }
+    const addRaw = parts[0] ?? "";
+    const delRaw = parts[1] ?? "";
+    let filePath = parts.slice(2).join("\t");
+    // In `git diff --numstat -z`, renames have an empty third field followed by two NUL-delimited paths.
+    if (filePath.length === 0 && index + 2 < tokens.length) {
+      index += 2;
+      filePath = tokens[index] ?? "";
+    }
+    filePath = filePath.replaceAll("\\", "/").trim();
+    if (filePath.length === 0 || addRaw === "-" || delRaw === "-") {
+      continue;
+    }
+    const additions = Number.parseInt(addRaw, 10);
+    const deletions = Number.parseInt(delRaw, 10);
+    if (!Number.isFinite(additions) || !Number.isFinite(deletions)) {
+      continue;
+    }
+    entries.push({
+      path: filePath,
+      category: classifyWorkspaceFile(filePath),
+      additions,
+      deletions,
+      untracked: false,
+    });
+  }
+  return entries;
+}
+
+function splitUnifiedDiffByFile(unified: string): Map<string, string> {
+  const result = new Map<string, string>();
+  const chunks = unified.split(/^diff --git /mu);
+  for (const chunk of chunks) {
+    if (chunk.trim().length === 0) {
+      continue;
+    }
+    const plusMatch = /^\+\+\+ b\/(.+)$/mu.exec(chunk);
+    const minusMatch = /^--- a\/(.+)$/mu.exec(chunk);
+    const headerLine = chunk.split("\n", 1)[0] ?? "";
+    const headerMatch = / b\/(.+)$/u.exec(headerLine);
+    const filePath = (plusMatch?.[1] ?? minusMatch?.[1] ?? headerMatch?.[1])
+      ?.trim()
+      .replaceAll("\\", "/");
+    if (filePath !== undefined && filePath.length > 0) {
+      result.set(filePath, chunk);
+    }
+  }
+  return result;
+}
+
+async function formatUntrackedPreview(
+  workspaceRoot: string,
+  relativePath: string,
+  maxChars: number,
+): Promise<string> {
+  try {
+    const fullPath = path.resolve(workspaceRoot, relativePath);
+    const relative = path.relative(workspaceRoot, fullPath);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      return "";
+    }
+    const content = await fs.readFile(fullPath, "utf8");
+    if (content.includes("\u0000")) {
+      return "";
+    }
+    const fileLines = content.replaceAll("\r\n", "\n").split("\n");
+    let out = `@@ L1..L${String(Math.max(1, fileLines.length))} @@\n`;
+    for (let index = 0; index < fileLines.length; index += 1) {
+      const formatted = `+ L${String(index + 1)}: ${clipLine(fileLines[index] ?? "")}\n`;
+      if (out.length + formatted.length > maxChars) {
+        out += "... (truncated; read specific line range if needed)\n";
+        break;
+      }
+      out += formatted;
+    }
+    return out;
+  } catch {
+    return "";
+  }
+}
+
+async function scanWorkspaceFiles(
+  workspaceRoot: string,
+  maxDepth: number,
+  limit: number,
+): Promise<string[]> {
+  const collected: string[] = [];
+  const walk = async (directory: string, prefix: string, depth: number): Promise<void> => {
+    if (depth > maxDepth || collected.length >= limit) {
+      return;
+    }
+    let dirEntries;
+    try {
+      dirEntries = await fs.readdir(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of dirEntries) {
+      if (collected.length >= limit) {
+        break;
+      }
+      const rel = prefix.length === 0 ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (!IGNORED_SCAN_DIRS.has(entry.name.toLowerCase())) {
+          await walk(path.join(directory, entry.name), rel, depth + 1);
+        }
+      } else if (entry.isFile()) {
+        collected.push(rel);
+      }
+    }
+  };
+  await walk(workspaceRoot, "", 0);
+  return collected;
+}
 
 export type GitRunner = (
   args: readonly string[],
@@ -285,9 +865,26 @@ async function gitText(
   }
 }
 
+async function gitRaw(
+  run: GitRunner,
+  args: readonly string[],
+  cwd: string,
+): Promise<string | undefined> {
+  try {
+    const { stdout } = await run(args, cwd);
+    return stdout;
+  } catch {
+    return undefined;
+  }
+}
+
 async function defaultGitRunner(
   args: readonly string[],
   cwd: string,
 ): Promise<{ stdout: string; stderr: string }> {
-  return execFileAsync("git", [...args], { cwd, timeout: GIT_TIMEOUT_MILLISECONDS });
+  return execFileAsync("git", [...args], {
+    cwd,
+    timeout: GIT_TIMEOUT_MILLISECONDS,
+    maxBuffer: GIT_MAX_BUFFER_BYTES,
+  });
 }

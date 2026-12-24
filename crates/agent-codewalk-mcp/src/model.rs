@@ -273,6 +273,16 @@ pub struct BeginTaskResult {
     pub warnings: Vec<String>,
 }
 
+/// High-level role of a changed file so walkthrough agents prioritize production source.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum FileCategory {
+    Source,
+    Config,
+    Docs,
+    Test,
+}
+
 /// Arguments accepted by the `inspect_branch_diff` MCP tool.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -282,17 +292,22 @@ pub struct InspectBranchDiffRequest {
     pub base_ref: Option<String>,
     #[serde(default)]
     pub include_working_tree: Option<bool>,
+    #[serde(default)]
+    pub include_test_diffs: Option<bool>,
 }
 
-/// Per-file summary returned by `inspect_branch_diff`.
+/// Per-file summary returned by `inspect_branch_diff` and `inspect_walkthrough_delta`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchFileSummary {
     pub path: String,
+    pub category: FileCategory,
     pub status: ChangeKind,
     pub additions: u32,
     pub deletions: u32,
     pub hunks: Vec<ChangeHunk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_preview: Option<String>,
 }
 
 /// Structured summary of the current branch diff relative to its merge base.
@@ -439,6 +454,8 @@ pub struct InspectWalkthroughDeltaRequest {
     pub walkthrough_id: String,
     #[serde(default)]
     pub include_working_tree: Option<bool>,
+    #[serde(default)]
+    pub include_test_diffs: Option<bool>,
 }
 
 /// Impact of commits since the previous walkthrough on one existing step.

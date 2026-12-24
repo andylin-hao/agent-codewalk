@@ -106,4 +106,10 @@ describe("the portable skill", () => {
     expect(skill).toContain("Problem and behavior first, internal symbols second");
     expect(skill).toContain("standalone new commits");
   });
+
+  it("skips reading test files by default and reuses line-numbered diff previews", () => {
+    expect(skill).toContain("Skip test files by default");
+    expect(skill).toContain("diffPreview");
+    expect(skill).toContain("exclude test directories");
+  });
 });

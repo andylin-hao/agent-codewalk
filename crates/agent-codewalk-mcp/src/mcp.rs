@@ -1,4 +1,9 @@
-use std::io::{self, BufRead, Write};
+use std::{
+    fs,
+    io::{self, BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +19,8 @@ use crate::{
 };
 
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+const NO_DELEGATE_ENVIRONMENT_VARIABLE: &str = "AGENT_CODEWALK_NO_DELEGATE";
+const PRODUCT_NAME: &str = "agent-codewalk";
 
 /// Compact server instructions used under the default manual trigger.
 ///
@@ -65,12 +72,18 @@ struct ToolCall {
 
 /// Serves newline-delimited MCP JSON-RPC messages over stdin and stdout.
 ///
+/// When a newer verified companion binary has been installed under `storage_root/bin`
+/// (for example after an automatic VS Code extension upgrade), incoming `initialize`,
+/// `tools/list`, and `tools/call` requests are transparently hot-delegated to the newer
+/// binary so long-lived interactive CLI sessions do not need to be restarted.
+///
 /// # Errors
 ///
 /// Returns an error when stdin, stdout, JSON serialization, or a tool operation fails.
 pub fn serve(service: &CodeWalkService) -> Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
+    let mut delegator = HotDelegator::new(service);
     for line in stdin.lock().lines() {
         let line = line.map_err(|error| CodeWalkError::io("stdin", error))?;
         if line.trim().is_empty() {
@@ -86,11 +99,240 @@ pub fn serve(service: &CodeWalkService) -> Result<()> {
                 continue;
             }
         };
+        if let Some((response, version_changed)) = delegator.try_forward(&request) {
+            write_message(&mut stdout, &response)?;
+            if version_changed {
+                write_message(
+                    &mut stdout,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/tools/list_changed"
+                    }),
+                )?;
+            }
+            continue;
+        }
         if let Some(response) = handle_request(service, &request) {
             write_message(&mut stdout, &response)?;
         }
     }
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    is_release: bool,
+    prerelease: String,
+}
+
+fn parse_semver(raw: &str) -> Option<SemVer> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let without_build = trimmed.split_once('+').map_or(trimmed, |(core, _)| core);
+    let (core, prerelease) = match without_build.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, Some(pre)),
+        Some(_) => return None,
+        None => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        is_release: prerelease.is_none(),
+        prerelease: prerelease.unwrap_or_default().to_owned(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstalledCompanionManifest {
+    product: String,
+    version: String,
+    companion_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DelegatedCompanion {
+    version: String,
+    path: PathBuf,
+}
+
+/// Checks `installation.json` for a strictly newer companion binary confined to
+/// `<storage_root>/bin` so an already-running CLI session can hot-delegate without restart.
+fn discover_newer_companion(
+    storage_root: &Path,
+    current_version: &str,
+) -> Option<DelegatedCompanion> {
+    if std::env::var_os(NO_DELEGATE_ENVIRONMENT_VARIABLE).is_some() {
+        return None;
+    }
+    let manifest_bytes = fs::read(storage_root.join("installation.json")).ok()?;
+    let manifest: InstalledCompanionManifest = serde_json::from_slice(&manifest_bytes).ok()?;
+    if manifest.product != PRODUCT_NAME {
+        return None;
+    }
+    let current = parse_semver(current_version)?;
+    let installed = parse_semver(&manifest.version)?;
+    if installed <= current {
+        return None;
+    }
+    let bin_root = fs::canonicalize(storage_root.join("bin")).ok()?;
+    let candidate = fs::canonicalize(&manifest.companion_path).ok()?;
+    if !candidate.starts_with(&bin_root) || !candidate.is_file() {
+        return None;
+    }
+    if std::env::current_exe()
+        .ok()
+        .and_then(|exe| fs::canonicalize(exe).ok())
+        .as_deref()
+        == Some(candidate.as_path())
+    {
+        return None;
+    }
+    Some(DelegatedCompanion {
+        version: manifest.version,
+        path: candidate,
+    })
+}
+
+struct DelegateChild {
+    path: PathBuf,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl DelegateChild {
+    fn spawn(target: &DelegatedCompanion, service: &CodeWalkService) -> io::Result<Self> {
+        let mut child = Command::new(&target.path)
+            .env(NO_DELEGATE_ENVIRONMENT_VARIABLE, "1")
+            .env("AGENT_CODEWALK_HOME", service.storage_root())
+            .env("AGENT_CODEWALK_WORKSPACE", service.workspace_root())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("delegated companion missing stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("delegated companion missing stdout"))?;
+        let mut instance = Self {
+            path: target.path.clone(),
+            child,
+            stdin: Some(stdin),
+            stdout: BufReader::new(stdout),
+        };
+        // Perform a lightweight initialize handshake to confirm the child serves JSON-RPC.
+        let _ = instance.round_trip(&json!({
+            "jsonrpc": "2.0",
+            "id": "hot-delegate-init",
+            "method": "initialize",
+            "params": {}
+        }))?;
+        Ok(instance)
+    }
+
+    fn round_trip(&mut self, request: &Value) -> io::Result<Value> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| io::Error::other("delegated companion stdin closed"))?;
+        serde_json::to_writer(&mut *stdin, request).map_err(io::Error::other)?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()?;
+
+        let mut line = String::new();
+        let read = self.stdout.read_line(&mut line)?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "delegated companion closed stdout",
+            ));
+        }
+        serde_json::from_str(&line).map_err(io::Error::other)
+    }
+}
+
+impl Drop for DelegateChild {
+    fn drop(&mut self) {
+        self.stdin.take();
+        let _ = self.child.wait();
+    }
+}
+
+struct HotDelegator<'a> {
+    service: &'a CodeWalkService,
+    active: Option<DelegateChild>,
+    announced_version: String,
+}
+
+impl<'a> HotDelegator<'a> {
+    fn new(service: &'a CodeWalkService) -> Self {
+        Self {
+            service,
+            active: None,
+            announced_version: env!("CARGO_PKG_VERSION").to_owned(),
+        }
+    }
+
+    fn try_forward(&mut self, request: &Value) -> Option<(Value, bool)> {
+        request.get("id")?;
+        let method = request.get("method").and_then(Value::as_str)?;
+        if !matches!(method, "initialize" | "tools/list" | "tools/call") {
+            return None;
+        }
+        let target =
+            discover_newer_companion(self.service.storage_root(), env!("CARGO_PKG_VERSION"))?;
+
+        let needs_spawn = self
+            .active
+            .as_ref()
+            .is_none_or(|existing| existing.path != target.path);
+        if needs_spawn {
+            self.active = None;
+            match DelegateChild::spawn(&target, self.service) {
+                Ok(child) => self.active = Some(child),
+                Err(error) => {
+                    eprintln!(
+                        "agent-codewalk-mcp: failed to start upgraded companion {}: {error}",
+                        target.version
+                    );
+                    return None;
+                }
+            }
+        }
+
+        let response = match self.active.as_mut()?.round_trip(request) {
+            Ok(response) => response,
+            Err(error) => {
+                eprintln!(
+                    "agent-codewalk-mcp: delegated companion {} failed: {error}",
+                    target.version
+                );
+                self.active = None;
+                return None;
+            }
+        };
+
+        let version_changed = method != "initialize" && self.announced_version != target.version;
+        if self.announced_version != target.version {
+            self.announced_version = target.version;
+        }
+        Some((response, version_changed))
+    }
 }
 
 fn handle_request(service: &CodeWalkService, request: &Value) -> Option<Value> {
@@ -99,9 +341,9 @@ fn handle_request(service: &CodeWalkService, request: &Value) -> Option<Value> {
     let result: Result<Value> = match method {
         "initialize" => Ok(json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": { "tools": { "listChanged": false } },
+            "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": {
-                "name": "agent-codewalk",
+                "name": PRODUCT_NAME,
                 "title": "Agent CodeWalk",
                 "version": env!("CARGO_PKG_VERSION")
             },
@@ -271,13 +513,14 @@ fn branch_inspect_tool() -> Value {
     json!({
         "name": "inspect_branch_diff",
         "title": "Inspect current branch diff",
-        "description": "Read-only summary of the current Git branch relative to its merge base (auto-detected default branch or explicit baseRef): commits, changed files, line counts, exact hunks, and excluded generated/binary files. Call this before publish_branch_walkthrough.",
+        "description": "Read-only summary of the current Git branch relative to its merge base (auto-detected default branch or explicit baseRef): commits, changed files sorted by category (source/config/docs/test), line-numbered diffPreview snippets for production source files (test diffs omitted by default unless only tests changed), exact hunks, and excluded generated/binary files. Use diffPreview directly instead of re-reading every changed file, and skip test files by default.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
                 "baseRef": { "type": "string", "minLength": 1, "description": "Optional Git base ref (e.g. main, origin/main, HEAD~1). Auto-detected when omitted." },
-                "includeWorkingTree": { "type": "boolean", "description": "Include staged, unstaged, and untracked changes in addition to branch commits (default true)." }
+                "includeWorkingTree": { "type": "boolean", "description": "Include staged, unstaged, and untracked changes in addition to branch commits (default true)." },
+                "includeTestDiffs": { "type": "boolean", "description": "Also attach diffPreview text for test files (default false; automatically enabled when only tests changed)." }
             }
         }
     })
@@ -311,14 +554,15 @@ fn delta_inspect_tool() -> Value {
     json!({
         "name": "inspect_walkthrough_delta",
         "title": "Inspect walkthrough commit delta",
-        "description": "Read-only impact analysis of new Git commits (and optional working-tree edits) on an existing branch or explanation walkthrough. Classifies each existing step as unchanged, shifted (auto-relocatable), modified, or deleted, and lists only the new commits and delta files. Call this before update_walkthrough.",
+        "description": "Read-only impact analysis of new Git commits (and optional working-tree edits) on an existing branch or explanation walkthrough. Classifies each existing step as unchanged, shifted (auto-relocatable), modified, or deleted, and returns deltaFiles categorized as source/config/docs/test with line-numbered diffPreview snippets for non-test files (skip reading test files by default). Call this before update_walkthrough.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,
             "required": ["walkthroughId"],
             "properties": {
                 "walkthroughId": { "type": "string", "minLength": 1, "description": "Existing walkthrough session id to inspect." },
-                "includeWorkingTree": { "type": "boolean", "description": "Include uncommitted workspace changes in the delta (defaults to the base walkthrough setting)." }
+                "includeWorkingTree": { "type": "boolean", "description": "Include uncommitted workspace changes in the delta (defaults to the base walkthrough setting)." },
+                "includeTestDiffs": { "type": "boolean", "description": "Also attach diffPreview text for test files (default false)." }
             }
         }
     })
@@ -851,5 +1095,80 @@ mod tests {
                 "{tool_name} must accept agent kind antigravity"
             );
         }
+    }
+
+    #[test]
+    fn parses_semver_and_discovers_only_newer_confined_companions() {
+        assert!(super::parse_semver("0.10.5") > super::parse_semver("0.10.4"));
+        assert!(super::parse_semver("0.10.4") > super::parse_semver("0.10.4-rc.1"));
+        assert!(super::parse_semver("1.0.0") > super::parse_semver("0.99.9"));
+        assert!(super::parse_semver("not-a-version").is_none());
+
+        let state = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let outside_bin = outside.path().join("evil-bin");
+        std::fs::write(&outside_bin, "x").unwrap();
+
+        let bin_dir = state.path().join("bin").join("99.0.0");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let newer_bin = bin_dir.join("agent-codewalk-mcp");
+        std::fs::write(&newer_bin, "x").unwrap();
+
+        // Missing manifest returns None
+        assert!(super::discover_newer_companion(state.path(), "0.10.4").is_none());
+
+        // Equal or older version returns None
+        std::fs::write(
+            state.path().join("installation.json"),
+            json!({
+                "product": "agent-codewalk",
+                "version": "0.10.4",
+                "companionPath": newer_bin.to_string_lossy()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(super::discover_newer_companion(state.path(), "0.10.4").is_none());
+
+        // Path escaping storage_root/bin is rejected even with higher version
+        std::fs::write(
+            state.path().join("installation.json"),
+            json!({
+                "product": "agent-codewalk",
+                "version": "99.0.0",
+                "companionPath": outside_bin.to_string_lossy()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(super::discover_newer_companion(state.path(), "0.10.4").is_none());
+
+        // Wrong product name is rejected
+        std::fs::write(
+            state.path().join("installation.json"),
+            json!({
+                "product": "someone-else",
+                "version": "99.0.0",
+                "companionPath": newer_bin.to_string_lossy()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(super::discover_newer_companion(state.path(), "0.10.4").is_none());
+
+        // Strictly newer binary inside storage_root/bin is discovered
+        std::fs::write(
+            state.path().join("installation.json"),
+            json!({
+                "product": "agent-codewalk",
+                "version": "99.0.0",
+                "companionPath": newer_bin.to_string_lossy()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let found = super::discover_newer_companion(state.path(), "0.10.4").unwrap();
+        assert_eq!(found.version, "99.0.0");
+        assert_eq!(found.path, std::fs::canonicalize(&newer_bin).unwrap());
     }
 }

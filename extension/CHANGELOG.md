@@ -4,6 +4,35 @@ Notable user-visible changes are listed here. Versions follow the extension mani
 same release artifacts are published to the Visual Studio Marketplace, Open VSX, and
 GitHub Releases.
 
+## 0.10.4
+
+### Faster walkthrough generation, test-file filtering, and zero-restart companion hot-delegation
+
+- **Pre-computed line-numbered source diffs & repo source maps**:
+  - Sidebar branch and new-commit walkthroughs now pre-compute a compact, 1-based
+    line-numbered production source diff locally in milliseconds and embed it directly in
+    the initial CLI prompt—eliminating redundant `inspect_branch_diff` and full-file read
+    round trips.
+  - Codebase/module topic walkthroughs now pre-inject a compact non-test source file map
+    so agents jump straight to core modules instead of spending turns listing directories.
+- **Skip test files by default during walkthrough generation**:
+  - `inspect_branch_diff` and `inspect_walkthrough_delta` now classify changed files
+    (`source`, `config`, `docs`, `test`), sort production source first, attach compact
+    line-numbered `diffPreview` snippets for non-test files, and omit test diff previews
+    unless `includeTestDiffs: true` or the branch only changes tests (test hunks remain
+    honestly recorded in the collapsible remaining-files list).
+  - Update all walkthrough prompts and portable `SKILL.md` to skip reading test/fixture/
+    snapshot files by default, exclude test directories from caller searches, read
+    targeted line ranges only when needed, and focus on 6–10 core blocks in 2–4 turns.
+- **Zero-restart MCP companion hot-delegation**:
+  - Starting from `0.10.4`, a running `agent-codewalk-mcp` stdio process automatically
+    checks `installation.json` for a strictly newer companion binary confined to its owned
+    `bin/` directory, transparently delegates `initialize` / `tools/list` / `tools/call`
+    to the upgraded binary, and emits `notifications/tools/list_changed` so long-running
+    interactive CLI sessions pick up future extension upgrades without restarting.
+- Clarify the stale-companion notice so users can immediately distinguish older saved
+  walkthroughs from active CLI sessions and know they can use sidebar actions directly.
+
 ## 0.10.3
 
 ### Narrow-sidebar button layout and overflow fixes

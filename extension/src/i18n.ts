@@ -280,7 +280,7 @@ const english: Messages = {
   degradedNotice:
     "Published without a complete baseline, so the scope may include earlier changes.",
   staleCompanionNotice:
-    "Published by companion {0}, but {1} is installed. Restart your agent session so it picks up the new companion; until then its walkthroughs will lack the newer features.",
+    "Published by companion {0} (current version: {1}). If this is an older saved walkthrough, regenerate it from the sidebar; if an already-open CLI session just published it, use the sidebar buttons or reconnect MCP / restart that old CLI session.",
   uncoveredNotice: "Changes with no explanation:",
   remainingFilesTitle: "Other changed files outside core narrative ({0})",
   remainingFilesHint:
@@ -470,7 +470,7 @@ const simplifiedChinese: Messages = {
   relocatedNotice: "代码块已移动。Agent CodeWalk 找到唯一匹配并高亮了它。",
   degradedNotice: "发布时没有完整的 baseline，范围可能包含更早的修改。",
   staleCompanionNotice:
-    "该讲解由 companion {0} 发布，但当前安装的是 {1}。请重启 Agent 会话以加载新的 companion；在此之前它发布的讲解不会包含新功能。",
+    "该讲解由旧版 companion {0} 发布（当前版本 {1}）。若是升级前生成的旧讲解，点击侧边栏重新生成即可；若是旧 CLI 会话刚发布的，直接改用侧边栏按钮，或重连 MCP / 重启该旧会话即可生效。",
   uncoveredNotice: "没有讲解的修改：",
   remainingFilesTitle: "其余未展开的变更文件（{0}）",
   remainingFilesHint: "纯核心脉络模式已跳过样板与次要改动，点击文件名可随时查看。",

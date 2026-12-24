@@ -14,7 +14,7 @@ use crate::{
         calculate_changes, create_baseline, create_degraded_baseline, detect_renamed_destinations,
         resolve_workspace_path, validate_non_empty,
     },
-    branch::{calculate_branch_diff, current_head_commit},
+    branch::{DiffPreviewMode, calculate_branch_diff, current_head_commit},
     delta,
     model::{
         BeginTaskRequest, BeginTaskResult, BranchDiffInspection, ChangeHunk, ChangeKind,
@@ -112,10 +112,16 @@ impl CodeWalkService {
         request: &InspectBranchDiffRequest,
     ) -> Result<BranchDiffInspection> {
         let include_working_tree = request.include_working_tree.unwrap_or(true);
+        let preview_mode = if request.include_test_diffs.unwrap_or(false) {
+            DiffPreviewMode::All
+        } else {
+            DiffPreviewMode::SourceOnly
+        };
         let data = calculate_branch_diff(
             &self.workspace_root,
             request.base_ref.as_deref(),
             include_working_tree,
+            preview_mode,
         )?;
         Ok(BranchDiffInspection {
             workspace_root: self.workspace_root.to_string_lossy().into_owned(),
@@ -161,6 +167,7 @@ impl CodeWalkService {
             &self.workspace_root,
             request.base_ref.as_deref(),
             include_working_tree,
+            DiffPreviewMode::None,
         )?;
         if branch_data.diff.details.is_empty() && branch_data.diff.excluded.is_empty() {
             return Err(CodeWalkError::InvalidRequest(format!(
